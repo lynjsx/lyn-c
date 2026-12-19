@@ -53,7 +53,7 @@ Nobody, until `live_allow` says so:
 | `"public"` | everybody |
 | `"auth"` | who is signed in |
 | `"role:staff"` | accounts with this role |
-| `"owner"` | for `"user:*"`: account 7 may listen to `user:7` |
+| `"owner"` | for `"user:*"`: account 7 may listen to `user:7`; for `"job:*"`: who queued the job |
 
 `"orders:*"` is every channel that starts with `orders:`.
 
