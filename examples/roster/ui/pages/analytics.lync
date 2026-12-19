@@ -1,0 +1,172 @@
+// @Namespace("roster.pages")
+// @Use("roster.actions")
+// @Use("roster.components")
+#include "roster.h"
+
+// @Route("/analytics")
+LynNode Analytics(LynVal *props) {
+    LynVal *user = roster_current_user();
+    if (!user) { Page_redirect("/login"); return lyn_empty(); }
+    const char *role = lyn_obj_get_str(user, "role", "staff");
+    bool isManager = strcmp(role, "manager") == 0 || strcmp(role, "lead") == 0;
+
+    const char *qWeek = req_query("week");
+    LynVal *initData = roster_get_analytics(qWeek);
+    const char *weekIso = lyn_obj_get_str(initData, "week", "");
+    const char *weekLabel = lyn_obj_get_str(initData, "weekLabel", "");
+    Page_title(lyn_fmt("Budget & Payroll · %s — ShiftGrid", weekLabel));
+
+    LynVal *data = live("shifts", initData, "get_analytics", lyn_arr1(lyn_str(weekIso)));
+    LynVal *toast = context("toast", lyn_p(lyn_str("")));
+    LynVal *expBusy = state(lyn_p(lyn_bool(false)));
+    LynVal *expJobId = state(lyn_p(lyn_int(0)));
+    LynVal *expErr = state(lyn_p(lyn_str("")));
+
+    fn doExport() {
+        expBusy = true; expErr = "";
+        try {
+            const d = await dispatch_payroll_export(weekIso);
+            expJobId = d.jobId || 0;
+            data = await get_analytics(weekIso);
+            toast = "Payroll export job #" + expJobId + " completed!";
+        } catch (err) { expErr = err.message || String(err); }
+        expBusy = false;
+    }
+
+    return (
+        <div class="page">
+            <header class="page-head">
+                <div>
+                    <div class="week-nav">
+                        <a href={"/analytics?week=" + encodeURIComponent(data.prevWeek)} class="btn btn-sm btn-ghost">← Prev</a>
+                        <h1 class="week-title">Budget &amp; Payroll · {weekLabel}</h1>
+                        <a href={"/analytics?week=" + encodeURIComponent(data.nextWeek)} class="btn btn-sm btn-ghost">Next →</a>
+                    </div>
+                    <p class="muted">Real-time labor cost, 1.5× overtime compliance, durable CSV payroll exports &amp; audit trail</p>
+                </div>
+
+                {isManager ? (
+                    <button type="button" class="btn btn-primary" onClick={doExport} disabled={expBusy}>
+                        {expBusy ? "Generating CSV..." : "⤓ Export Payroll CSV (Queue Job)"}
+                    </button>
+                ) : null}
+            </header>
+
+            {expJobId > 0 ? (
+                <div class="alert alert-ok row-between">
+                    <span>Payroll export job <strong>#{expJobId}</strong> completed!</span>
+                    <div class="row-gap">
+                        <a href={"/api/payroll/" + expJobId + "/download"} class="btn btn-sm btn-primary" data-reload>Download CSV</a>
+                        <a href={"/jobs/" + expJobId} class="btn btn-sm btn-ghost">View Job Monitor →</a>
+                    </div>
+                </div>
+            ) : null}
+            {expErr !== "" ? <div class="alert alert-danger">{expErr}</div> : null}
+
+            <section class="kpi-strip">
+                <div class="kpi-card">
+                    <div class="kpi-label">Total Weekly Payroll</div>
+                    <div class="kpi-val">{data.summary.costFormatted}</div>
+                    <div class="kpi-sub">Regular + 1.5× Overtime</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Scheduled Hours</div>
+                    <div class="kpi-val">{data.summary.hours}h</div>
+                    <div class="kpi-sub">{data.summary.assigned} assigned shifts</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Overtime Exposure</div>
+                    <div class={data.summary.overtime > 0 ? "kpi-val text-danger" : "kpi-val"}>{data.summary.overtime}h</div>
+                    <div class="kpi-sub">{data.overtimeList.length} employee(s) over cap</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Unfilled Shifts</div>
+                    <div class={data.summary.open > 0 ? "kpi-val text-warn" : "kpi-val"}>{data.summary.open}</div>
+                    <div class="kpi-sub">Open coverage gaps</div>
+                </div>
+            </section>
+
+            <div class="two-col">
+                <section class="panel">
+                    <h2>Department Budget Utilization</h2>
+                    <div class="stack">
+                        {data.departments.map((d) => (
+                            <div key={d.id} class="budget-row">
+                                <div class="row-between">
+                                    <strong><span class="dot" style={"background:" + d.color}></span>{d.name} ({d.hours}h)</strong>
+                                    <span>{d.costFormatted} / {d.budgetFormatted} ({d.pct}%)</span>
+                                </div>
+                                <div class="progress-track">
+                                    <div class={"progress-fill" + (d.pct > 100 ? " fill-danger" : (d.pct > 85 ? " fill-warn" : ""))} style={"width:" + d.bar_pct + "%"}></div>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                </section>
+
+                <section class="panel">
+                    <h2>Overtime Compliance Watchlist</h2>
+                    {data.overtimeList.length === 0 ? (
+                        <p class="muted">No employees exceed their weekly hour cap this week ✓</p>
+                    ) : (
+                        <table class="simple-table">
+                            <thead>
+                                <tr><th>Employee</th><th>Dept</th><th>Hours</th><th>Overtime</th><th>Cost</th></tr>
+                            </thead>
+                            <tbody>
+                                {data.overtimeList.map((o) => (
+                                    <tr key={o.name}>
+                                        <td><strong>{o.name}</strong></td>
+                                        <td>{o.dept_code}</td>
+                                        <td>{o.hours} / {o.cap}h</td>
+                                        <td><span class="pill pill-danger">+{o.overtime}h</span></td>
+                                        <td>{o.costFormatted}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    )}
+                </section>
+            </div>
+
+            <div class="two-col">
+                <section class="panel">
+                    <h2>Recent Durable Queue Jobs</h2>
+                    {data.jobs.length === 0 ? (
+                        <p class="muted">No background jobs run yet. Click "Export Payroll CSV" above or "Auto-Fill Open Shifts" on the Roster.</p>
+                    ) : (
+                        <div class="req-list">
+                            {data.jobs.map((j) => (
+                                <div key={j.jobId} class="req-card row-between">
+                                    <div>
+                                        <strong>#{j.jobId} · {j.name}</strong>
+                                        <div class="small muted">{j.message}</div>
+                                    </div>
+                                    <div class="row-gap">
+                                        <span class={"pill pill-" + j.status}>{j.status.toUpperCase()} {j.progress}%</span>
+                                        <a href={"/jobs/" + j.jobId} class="btn btn-sm btn-ghost">Open</a>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </section>
+
+                <section class="panel">
+                    <h2>Live Audit Trail</h2>
+                    <div class="audit-list">
+                        {data.audit.map((a) => (
+                            <div key={a.id} class="audit-row">
+                                <div class="row-between">
+                                    <strong>{a.actor}</strong>
+                                    <span class="small muted">{a.time}</span>
+                                </div>
+                                <div class="small">{a.summary}</div>
+                            </div>
+                        ))}
+                    </div>
+                </section>
+            </div>
+        </div>
+    );
+}

@@ -1,0 +1,30 @@
+// @Namespace("shop.components")
+
+// What delivering this many items costs
+// @Public
+LynVal *quote_delivery(int64_t items) {
+    return lyn_str(items >= 5 ? "Free delivery in 2 days" : "Delivery in 2 days for $4");
+}
+
+// Asks the server with quote_delivery and shows the answer: the if follows the state in the browser
+LynNode DeliveryQuote(void) {
+    LynVal *count = state(1);
+    LynVal *answer = state("");
+
+    if (answer != "") {
+        return (
+            <div class="card" style="display:block;margin-top:16px;padding:16px">
+                <strong>{answer}</strong>
+                {" "}<button type="button" class="btn btn-sm" onClick={() => { answer = ""; }}>Change</button>
+            </div>
+        );
+    }
+    return (
+        <div class="card" style="display:block;margin-top:16px;padding:16px">
+            <strong>Delivery:</strong> {count} items
+            {" "}<button type="button" class="btn btn-sm" disabled={count <= 1} onClick={() => { count = count - 1; }}>Less</button>
+            {" "}<button type="button" class="btn btn-sm" onClick={() => { count = count + 1; }}>More</button>
+            {" "}<button type="button" class="btn btn-sm btn-primary" onClick={() => { answer = await quote_delivery(count); }}>Ask the shop</button>
+        </div>
+    );
+}

@@ -1,0 +1,37 @@
+// @Namespace("shop.products")
+// @Use("shop.components")
+#include "catalog.h"
+
+// @Route("/products")
+LynNode ProductsIndex(LynVal *props) {
+    const char *sort = req_query("sort");
+    if (!*sort) sort = "name";
+    const char *q = req_query("q");
+    if (*q) Page_title(lyn_fmt("Products matching %s", q));
+    else Page_title("Products");
+
+    LynVal *items = site_catalog_list(sort, q);
+    char *enc_q = lyn_pstr(lyn_url_encode(q, strlen(q)));
+    const char *byNameUrl  = *q ? lyn_fmt("/products?q=%s", enc_q) : "/products";
+    const char *byPriceUrl = *q ? lyn_fmt("/products?sort=price&q=%s", enc_q) : "/products?sort=price";
+
+    return (
+        <section>
+            <h1>Products</h1>
+            <div class="tabs">
+                <a href={byNameUrl}>By name</a>
+                <a href={byPriceUrl}>By price</a>
+            </div>
+            <ul class="products">
+                {items.map((item) => (
+                    <li>
+                        <a href={"/products/" + item.sku}>{item.name}</a>
+                        <span>{item.priceFormatted}</span>
+                    </li>
+                ))}
+            </ul>
+            {items.length === 0 ? <p>No products match &ldquo;{q}&rdquo;.</p> : null}
+            <DeliveryQuote />
+        </section>
+    );
+}

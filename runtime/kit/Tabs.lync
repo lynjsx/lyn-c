@@ -1,0 +1,18 @@
+// @Namespace("app.components")
+#include "lyn.h"
+
+// Tabs with a text each: <Tabs items={tabs} />, where tabs is a list of { label, text }
+LynNode Tabs(LynVal *props) {
+    LynVal *items = lyn_prop(props, "items");
+    LynVal *open = state(0);
+    return (
+        <div class="tabs">
+            <div role="tablist">
+                {items.map((t, i) => (
+                    <button type="button" role="tab" aria-selected={open === i ? "true" : "false"} class={open === i ? "tab active" : "tab"} onClick={() => { open = i; }}>{t.label}</button>
+                ))}
+            </div>
+            {items.filter((t, i) => i === open).map((t) => <div role="tabpanel">{t.text}</div>)}
+        </div>
+    );
+}

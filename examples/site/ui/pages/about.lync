@@ -1,0 +1,14 @@
+// @Namespace("shop.pages")
+// @Route("/about")
+LynNode About(LynVal *props) {
+    Page_title("About us");
+    Page_head("<meta name=\"description\" content=\"Who sells the tea\">");
+
+    return (
+        <section>
+            <h1>About us</h1>
+            <p>A small shop. This page has no interactive parts, so it ships no JavaScript of its own.</p>
+            <p><a href="/nowhere">A broken link</a> shows the NotFound page.</p>
+        </section>
+    );
+}

@@ -1,0 +1,191 @@
+// @Namespace("coop.pages")
+// @Use("coop.actions")
+// @Use("coop.components")
+#include "coop.h"
+
+LynNode LoansPortal(LynVal *props) {
+    LynVal *m = coop_current_member();
+    int64_t mid = m ? lyn_obj_get_int(m, "id", 1) : 1;
+    LynVal *data = state(coop_loans_data(mid));
+    LynVal *cfgId = state(lyn_p(lyn_int(1)));
+    LynVal *principal = state(lyn_p(lyn_str("20000")));
+    LynVal *term = state(lyn_p(lyn_str("12")));
+    LynVal *purpose = state(lyn_p(lyn_str("")));
+    LynVal *cm1 = state(lyn_p(lyn_int(0)));
+    LynVal *cm2 = state(lyn_p(lyn_int(0)));
+    LynVal *msg = state(lyn_p(lyn_str("")));
+    LynVal *err = state(lyn_p(lyn_str("")));
+    LynVal *busy = state(lyn_p(lyn_bool(false)));
+
+    fn doApply(e) {
+        e.preventDefault();
+        busy = true; msg = ""; err = "";
+        try {
+            const res = await apply_loan_rpc(Number(cfgId), Number(principal), Number(term), purpose, Number(cm1), Number(cm2), 0, 0);
+            data = await load_loans_rpc();
+            msg = "Submitted loan application " + res.loanNumber + "!";
+            purpose = "";
+        } catch (ex) { err = ex.message || String(ex); }
+        busy = false;
+    }
+
+    fn doPay(lid) {
+        msg = ""; err = "";
+        try {
+            await pay_installment_rpc(Number(lid));
+            data = await load_loans_rpc();
+            msg = "Installment payment posted from Regular Savings.";
+        } catch (ex) { err = ex.message || String(ex); }
+    }
+
+    fn doCoMaker(rid, dec) {
+        msg = ""; err = "";
+        try {
+            await respond_comaker_rpc(Number(rid), dec, "Responded in Loans Portal");
+            data = await load_loans_rpc();
+            msg = dec === "accept" ? "Co-maker guarantee accepted!" : "Co-maker request declined.";
+        } catch (ex) { err = ex.message || String(ex); }
+    }
+
+    return (
+        <div class="grid" style="gap:18px;">
+            {msg !== "" ? <div class="alert alert-success">{msg}</div> : null}
+            {err !== "" ? <div class="alert alert-danger">{err}</div> : null}
+
+            <div class="grid grid-2">
+                <div class="card">
+                    <div class="card-header">
+                        <div>
+                            <h2 class="card-title">Apply for a Cooperative Loan</h2>
+                            <div class="card-sub">Diminishing or flat rate amortization with co-maker routing</div>
+                        </div>
+                    </div>
+                    <form class="form-grid" onSubmit={doApply}>
+                        <div class="field full">
+                            <label>Loan Product</label>
+                            <select value={String(cfgId)} onChange={(e) => { cfgId = Number(e.target.value); }}>
+                                {data.configs.map((c) => (
+                                    <option key={c.id} value={String(c.id)}>{c.code} — {c.name} ({c.interest_rate_annual}% p.a., {c.interest_method})</option>
+                                ))}
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label>Principal Amount (₱)</label>
+                            <input type="number" min="2000" step="1000" value={principal} onInput={(e) => { principal = e.target.value; }} required />
+                        </div>
+                        <div class="field">
+                            <label>Term (Months)</label>
+                            <input type="number" min="3" max="36" value={term} onInput={(e) => { term = e.target.value; }} required />
+                        </div>
+                        <div class="field">
+                            <label>Co-Maker #1 (Optional)</label>
+                            <select value={String(cm1)} onChange={(e) => { cm1 = Number(e.target.value); }}>
+                                <option value="0">— None —</option>
+                                {data.eligibleCoMakers.map((m) => <option key={m.id} value={String(m.id)}>{m.name} ({m.member_code})</option>)}
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label>Co-Maker #2 (Optional)</label>
+                            <select value={String(cm2)} onChange={(e) => { cm2 = Number(e.target.value); }}>
+                                <option value="0">— None —</option>
+                                {data.eligibleCoMakers.map((m) => <option key={m.id} value={String(m.id)}>{m.name} ({m.member_code})</option>)}
+                            </select>
+                        </div>
+                        <div class="field full">
+                            <label>Purpose</label>
+                            <input type="text" value={purpose} onInput={(e) => { purpose = e.target.value; }} placeholder="e.g. Tuition, home repair, emergency" required />
+                        </div>
+                        <div class="field full">
+                            <button class="btn btn-primary" type="submit" disabled={busy}>{busy ? "Submitting..." : "Submit Loan Application"}</button>
+                        </div>
+                    </form>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <div>
+                            <h2 class="card-title">Co-Maker Guarantee Invitations</h2>
+                            <div class="card-sub">Requests from fellow members</div>
+                        </div>
+                    </div>
+                    {data.coMakerRequests.length === 0 ? (
+                        <div class="empty-state">No co-maker requests.</div>
+                    ) : (
+                        <div class="table-wrap">
+                            <table>
+                                <thead><tr><th>Loan #</th><th>Borrower</th><th class="num">Share</th><th>Status</th><th>Action</th></tr></thead>
+                                <tbody>
+                                    {data.coMakerRequests.map((r) => (
+                                        <tr key={r.id}>
+                                            <td class="mono">{r.loan_number}</td>
+                                            <td>{r.borrower_name}</td>
+                                            <td class="num">{r.guaranteedFmt}</td>
+                                            <td><span class="badge">{r.status}</span></td>
+                                            <td>
+                                                {r.status === "pending" ? (
+                                                    <div class="row-actions">
+                                                        <button class="btn btn-primary btn-sm" onClick={() => doCoMaker(r.id, "accept")}>Accept</button>
+                                                        <button class="btn btn-danger btn-sm" onClick={() => doCoMaker(r.id, "decline")}>Decline</button>
+                                                    </div>
+                                                ) : <span class="card-sub">—</span>}
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">My Loans &amp; Repayment</h2>
+                        <div class="card-sub">Active loans, pending approvals, and monthly installment payments</div>
+                    </div>
+                </div>
+                {data.myLoans.length === 0 ? (
+                    <div class="empty-state">You have no loan applications yet.</div>
+                ) : (
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Loan #</th><th>Product</th><th class="num">Principal</th><th class="num">Monthly</th><th class="num">Remaining</th><th>Progress</th><th>Status</th><th>Action</th></tr></thead>
+                            <tbody>
+                                {data.myLoans.map((l) => (
+                                    <tr key={l.id}>
+                                        <td class="mono">{l.loan_number}</td>
+                                        <td>{l.config_name}</td>
+                                        <td class="num">{l.principalFmt}</td>
+                                        <td class="num">{l.monthlyFmt}</td>
+                                        <td class="num">{l.remainingFmt}</td>
+                                        <td>{l.paid_months} / {l.term_months} mos</td>
+                                        <td><span class="badge badge-info">{l.status}</span></td>
+                                        <td>
+                                            {l.status === "active" ? (
+                                                <button class="btn btn-primary btn-sm" onClick={() => doPay(l.id)}>Pay Installment</button>
+                                            ) : <span class="card-sub">—</span>}
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+}
+
+// @Route("/loans")
+LynNode Loans(LynVal *props) {
+    LynVal *m = coop_current_member();
+    if (!m) { Page_redirect("/login"); return lyn_empty(); }
+    if (strcmp(lyn_obj_get_str(m, "status", ""), "active") != 0) { Page_redirect("/pending"); return lyn_empty(); }
+    return (
+        <Shell title="Loans & Co-Makers" subtitle="Apply for multi-purpose loans, manage co-maker guarantees & pay installments" activePath="/loans">
+            <LoansPortal />
+            <CoMakerCheck />
+        </Shell>
+    );
+}

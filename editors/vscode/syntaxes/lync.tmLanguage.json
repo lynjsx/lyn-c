@@ -1,0 +1,294 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Lyn C",
+  "scopeName": "source.lync",
+  "fileTypes": ["lync"],
+  "patterns": [
+    { "include": "#c-body" }
+  ],
+  "repository": {
+    "c-body": {
+      "patterns": [
+        { "include": "#lyn-directives" },
+        { "include": "#comments" },
+        { "include": "#c-preprocessor" },
+        { "include": "#component-declaration" },
+        { "include": "#function-declaration" },
+        { "include": "#lyn-hooks" },
+        { "include": "#jsx" },
+        { "include": "#c-strings" },
+        { "include": "#c-keywords" },
+        { "include": "#c-types" },
+        { "include": "#c-constants" },
+        { "include": "#c-numbers" },
+        { "include": "#c-operators" },
+        { "include": "#c-calls" }
+      ]
+    },
+    "lyn-directives": {
+      "match": "(//\\s*)(?:(@)(Route|Layout|NoLayout|NotFound|Public|Auth|Permission|RateLimit|Rpc|Endpoint|Admin|Init|Job|Scheduled|Service|Namespace|Use))\\b(.*)$",
+      "captures": {
+        "1": { "name": "punctuation.definition.comment.c" },
+        "2": { "name": "punctuation.definition.directive.lync" },
+        "3": { "name": "storage.modifier.directive.lync" },
+        "4": { "name": "string.unquoted.directive.lync" }
+      }
+    },
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.block.c",
+          "begin": "/\\*",
+          "end": "\\*/"
+        },
+        {
+          "name": "comment.line.double-slash.c",
+          "match": "//.*$"
+        }
+      ]
+    },
+    "c-preprocessor": {
+      "patterns": [
+        {
+          "match": "^\\s*(#\\s*include)\\s+(<[^>]+>|\"[^\"]+\")",
+          "captures": {
+            "1": { "name": "keyword.control.directive.include.c" },
+            "2": { "name": "string.quoted.other.lt-gt.include.c" }
+          }
+        },
+        {
+          "match": "^\\s*(#\\s*(?:define|undef|ifdef|ifndef|if|elif|else|endif|pragma|error|warning|line))\\b",
+          "captures": {
+            "1": { "name": "keyword.control.directive.c" }
+          }
+        }
+      ]
+    },
+    "component-declaration": {
+      "match": "\\b(LynNode)\\s+([A-Z][a-zA-Z0-9_]*)\\s*(?=\\()",
+      "captures": {
+        "1": { "name": "support.type.lync" },
+        "2": { "name": "entity.name.type.class.component.lync" }
+      }
+    },
+    "function-declaration": {
+      "match": "\\b(?:(static|inline|extern)\\s+)?(?:(const)\\s+)?(LynVal|void|int|int64_t|uint64_t|size_t|double|float|bool|char)\\s*\\*?\\s*([a-z_][a-zA-Z0-9_]*)\\s*(?=\\()",
+      "captures": {
+        "1": { "name": "storage.modifier.c" },
+        "2": { "name": "storage.modifier.c" },
+        "3": { "name": "storage.type.c" },
+        "4": { "name": "entity.name.function.c" }
+      }
+    },
+    "lyn-hooks": {
+      "patterns": [
+        {
+          "match": "\\b(state|context|live|call|navigate|isAllowed|is_allowed|Page_title|Page_meta|Page_head|Page_stylesheet|Page_status|Page_redirect|Page_notFound|Page_raw|Page_path|db_query|db_query_one|db_exec|db_last_id|session_get|session_set|session_del|auth_user|auth_login|auth_logout|auth_can|live_emit|queue_push|queue_get|queue_progress|req_param|req_query|req_body|req_files|lyn_throw|lyn_fmt|lyn_p|lyn_obj|lyn_arr|lyn_str|lyn_int|lyn_double|lyn_bool|lyn_null|lyn_clone|lyn_obj_get|lyn_obj_set|lyn_obj_get_str|lyn_obj_get_int|lyn_obj_get_double|lyn_obj_get_bool|lyn_arr_get|lyn_arr_len|lyn_arr_push)(?=\\s*\\()",
+          "name": "support.function.builtin.lync"
+        },
+        {
+          "match": "\\b(fn)\\s+([a-zA-Z_][a-zA-Z0-9_]*)\\s*(?=\\()",
+          "captures": {
+            "1": { "name": "keyword.declaration.function.lync" },
+            "2": { "name": "entity.name.function.lync" }
+          }
+        }
+      ]
+    },
+    "c-keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.c",
+          "match": "\\b(if|else|switch|case|default|while|do|for|break|continue|return|goto|async|await)\\b"
+        },
+        {
+          "name": "keyword.other.c",
+          "match": "\\b(auto|const|enum|extern|inline|register|restrict|sizeof|static|struct|typedef|union|volatile|_Alignas|_Alignof|_Atomic|_Generic|_Noreturn|_Static_assert|_Thread_local|let|var)\\b"
+        }
+      ]
+    },
+    "c-types": {
+      "patterns": [
+        {
+          "name": "support.type.lync",
+          "match": "\\b(LynNode|LynVal|LynApp|LynReqCtx|LynDb|LynPage|LynSession|LynPermissions|LynAmortResult|LynPayrollResult)\\b"
+        },
+        {
+          "name": "storage.type.c",
+          "match": "\\b(void|char|short|int|long|float|double|signed|unsigned|bool|_Bool|size_t|ssize_t|ptrdiff_t|int8_t|uint8_t|int16_t|uint16_t|int32_t|uint32_t|int64_t|uint64_t|FILE|time_t)\\b"
+        }
+      ]
+    },
+    "c-constants": {
+      "name": "constant.language.c",
+      "match": "\\b(true|false|NULL|null|undefined|EOF)\\b"
+    },
+    "c-strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.c",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            { "name": "constant.character.escape.c", "match": "\\\\." }
+          ]
+        },
+        {
+          "name": "string.quoted.single.c",
+          "begin": "'",
+          "end": "'",
+          "patterns": [
+            { "name": "constant.character.escape.c", "match": "\\\\." }
+          ]
+        },
+        {
+          "name": "string.template.lync",
+          "begin": "`",
+          "end": "`",
+          "patterns": [
+            { "name": "constant.character.escape.lync", "match": "\\\\." },
+            {
+              "name": "meta.template.expression.lync",
+              "begin": "\\$\\{",
+              "beginCaptures": { "0": { "name": "punctuation.definition.template-expression.begin.lync" } },
+              "end": "\\}",
+              "endCaptures": { "0": { "name": "punctuation.definition.template-expression.end.lync" } },
+              "patterns": [{ "include": "#c-body" }]
+            }
+          ]
+        }
+      ]
+    },
+    "c-numbers": {
+      "name": "constant.numeric.c",
+      "match": "\\b(0[xX][0-9a-fA-F]+[uUlL]*|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?[fFlLuU]*)\\b"
+    },
+    "c-operators": {
+      "patterns": [
+        { "name": "keyword.operator.arrow.lync", "match": "=>|->" },
+        { "name": "keyword.operator.comparison.c", "match": "===|!==|==|!=|<=|>=" },
+        { "name": "keyword.operator.logical.c", "match": "&&|\\|\\||!" },
+        { "name": "keyword.operator.arithmetic.c", "match": "\\+\\+|--|\\+=|-=|\\*=|/=|%=|\\+|-|\\*|/|%" }
+      ]
+    },
+    "c-calls": {
+      "match": "\\b([a-zA-Z_][a-zA-Z0-9_]*)(?=\\s*\\()",
+      "captures": {
+        "1": { "name": "entity.name.function.call.c" }
+      }
+    },
+    "jsx": {
+      "patterns": [
+        { "include": "#jsx-fragment" },
+        { "include": "#jsx-component" },
+        { "include": "#jsx-void" },
+        { "include": "#jsx-html" }
+      ]
+    },
+    "jsx-fragment": {
+      "name": "meta.jsx.fragment.lync",
+      "begin": "<>",
+      "beginCaptures": { "0": { "name": "punctuation.definition.tag.begin.lync" } },
+      "end": "</>",
+      "endCaptures": { "0": { "name": "punctuation.definition.tag.end.lync" } },
+      "patterns": [{ "include": "#jsx-children" }]
+    },
+    "jsx-component": {
+      "name": "meta.tag.component.lync",
+      "begin": "(?<![a-zA-Z0-9_)\\]])(<)([A-Z][a-zA-Z0-9_-]*)(?=\\s|/?>)",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.tag.begin.lync" },
+        "2": { "name": "support.class.component.lync" }
+      },
+      "end": "(/>)|(</)(\\2)\\s*(>)",
+      "endCaptures": {
+        "1": { "name": "punctuation.definition.tag.end.lync" },
+        "2": { "name": "punctuation.definition.tag.begin.lync" },
+        "3": { "name": "support.class.component.lync" },
+        "4": { "name": "punctuation.definition.tag.end.lync" }
+      },
+      "patterns": [
+        {
+          "begin": ">",
+          "beginCaptures": { "0": { "name": "punctuation.definition.tag.end.lync" } },
+          "end": "(?=</[A-Z][a-zA-Z0-9_-]*\\s*>)",
+          "patterns": [{ "include": "#jsx-children" }]
+        },
+        { "include": "#jsx-attributes" }
+      ]
+    },
+    "jsx-void": {
+      "name": "meta.tag.void.html.lync",
+      "begin": "(?<![a-zA-Z0-9_)\\]])(<)(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)(?=\\s|/?>)",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.tag.begin.lync" },
+        "2": { "name": "entity.name.tag.html.lync" }
+      },
+      "end": "/?>",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.tag.end.lync" }
+      },
+      "patterns": [{ "include": "#jsx-attributes" }]
+    },
+    "jsx-html": {
+      "name": "meta.tag.html.lync",
+      "begin": "(?<![a-zA-Z0-9_)\\]])(<)([a-z][a-zA-Z0-9:-]*)(?=\\s|/?>)",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.tag.begin.lync" },
+        "2": { "name": "entity.name.tag.html.lync" }
+      },
+      "end": "(/>)|(</)(\\2)\\s*(>)",
+      "endCaptures": {
+        "1": { "name": "punctuation.definition.tag.end.lync" },
+        "2": { "name": "punctuation.definition.tag.begin.lync" },
+        "3": { "name": "entity.name.tag.html.lync" },
+        "4": { "name": "punctuation.definition.tag.end.lync" }
+      },
+      "patterns": [
+        {
+          "begin": ">",
+          "beginCaptures": { "0": { "name": "punctuation.definition.tag.end.lync" } },
+          "end": "(?=</[a-z][a-zA-Z0-9:-]*\\s*>)",
+          "patterns": [{ "include": "#jsx-children" }]
+        },
+        { "include": "#jsx-attributes" }
+      ]
+    },
+    "jsx-attributes": {
+      "patterns": [
+        { "match": "\\b(on[A-Z][a-zA-Z0-9_]*)\\b", "name": "entity.other.attribute-name.event.lync" },
+        { "match": "\\b(permission)\\b(?=\\s*=)", "name": "entity.other.attribute-name.permission.lync" },
+        { "match": "\\b([a-zA-Z_][a-zA-Z0-9_:-]*)\\b(?=\\s*=|\\s|/?>)", "name": "entity.other.attribute-name.lync" },
+        { "match": "=", "name": "punctuation.separator.key-value.lync" },
+        { "include": "#c-strings" },
+        { "include": "#jsx-expression" }
+      ]
+    },
+    "jsx-children": {
+      "patterns": [
+        { "include": "#jsx" },
+        { "include": "#jsx-expression" },
+        { "name": "constant.character.entity.html.lync", "match": "&(?:[a-zA-Z][a-zA-Z0-9]*|#[0-9]+|#x[0-9a-fA-F]+);" }
+      ]
+    },
+    "jsx-expression": {
+      "name": "meta.embedded.expression.lync",
+      "begin": "\\{",
+      "beginCaptures": { "0": { "name": "punctuation.section.embedded.begin.lync" } },
+      "end": "\\}",
+      "endCaptures": { "0": { "name": "punctuation.section.embedded.end.lync" } },
+      "patterns": [
+        { "include": "#brace-balance" },
+        { "include": "#c-body" }
+      ]
+    },
+    "brace-balance": {
+      "begin": "\\{",
+      "end": "\\}",
+      "patterns": [
+        { "include": "#brace-balance" },
+        { "include": "#c-body" }
+      ]
+    }
+  }
+}

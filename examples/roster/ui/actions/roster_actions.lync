@@ -1,0 +1,184 @@
+// @Namespace("roster.actions")
+#include "roster.h"
+
+// @Permission("roster.view")
+LynVal *pending_approvals_count(void) { return lyn_int(roster_pending_count()); }
+
+// Signs in without a password, so it works only while developing
+// @Public @RateLimit(60, 60)
+LynVal *switch_persona(int64_t emp_id) {
+    if (!is_dev()) { lyn_throw(404, "Not found"); return lyn_null(); }
+    LynVal *u = roster_switch_user(emp_id);
+    return u ? u : lyn_null();
+}
+
+// @Public @RateLimit(30, 60)
+LynVal *sign_in_employee(const char *email, const char *password) {
+    LynVal *u = roster_sign_in(email, password);
+    return u ? u : lyn_null();
+}
+
+// @Public
+LynVal *sign_out_employee(void) { return lyn_bool(roster_sign_out()); }
+
+// @Permission("roster.view")
+LynVal *list_week_roster(const char *week_date) { return lyn_clone(roster_list_week(week_date)); }
+
+// @Permission("roster.manage")
+LynVal *preview_shift_conflicts(int64_t emp_id, const char *work_date, const char *start_time,
+                                const char *end_time, int64_t break_mins, int64_t ignore_id) {
+    return lyn_clone(roster_preview_conflicts(emp_id, work_date, start_time, end_time, break_mins, ignore_id));
+}
+
+// @Permission("roster.manage")
+LynVal *save_shift(int64_t shift_id, int64_t emp_id, int64_t dept_id, const char *work_date,
+                   const char *start_time, const char *end_time, int64_t break_mins,
+                   const char *shift_type, const char *status, const char *notes) {
+    LynVal *r = roster_save_shift(shift_id, emp_id, dept_id, work_date, start_time, end_time, break_mins, shift_type, status, notes);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("roster.manage")
+LynVal *delete_shift(int64_t shift_id) { return lyn_bool(roster_delete_shift(shift_id)); }
+
+// @Permission("roster.manage")
+LynVal *publish_week(const char *week_date) { return lyn_int(roster_publish_week(week_date)); }
+
+// @Permission("roster.manage")
+LynVal *copy_previous_week(const char *week_date) {
+    LynVal *r = roster_copy_prev_week(week_date);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("roster.view")
+LynVal *claim_open_shift(int64_t shift_id) { return lyn_bool(roster_claim_open_shift(shift_id)); }
+
+// @Permission("roster.view")
+LynVal *list_requests(void) { return lyn_clone(roster_list_requests()); }
+
+// @Permission("roster.view")
+LynVal *create_swap_request(int64_t shift_id, int64_t target_id, const char *reason) {
+    return lyn_bool(roster_create_swap(shift_id, target_id, reason));
+}
+
+// @Permission("roster.approve")
+LynVal *review_swap(int64_t swap_id, const char *decision) {
+    return lyn_bool(roster_review_swap(swap_id, decision));
+}
+
+// @Permission("roster.view")
+LynVal *create_time_off(const char *start_date, const char *end_date, const char *type, const char *reason) {
+    return lyn_bool(roster_create_time_off(start_date, end_date, type, reason));
+}
+
+// @Permission("roster.approve")
+LynVal *review_time_off(int64_t off_id, const char *decision) {
+    return lyn_bool(roster_review_time_off(off_id, decision));
+}
+
+// @Permission("roster.view")
+LynVal *list_staff_directory(void) { return lyn_clone(roster_staff_directory()); }
+
+// @Permission("staff.manage")
+LynVal *save_employee(int64_t id, const char *name, const char *email, int64_t dept_id,
+                      const char *role, const char *title, double rate, int64_t max_hours, const char *skills) {
+    LynVal *r = roster_save_employee(id, name, email, dept_id, role, title, rate, max_hours, skills);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("staff.manage")
+LynVal *toggle_employee_active(int64_t id) { return lyn_bool(roster_toggle_employee(id)); }
+
+// @Permission("roster.view")
+LynVal *get_analytics(const char *week_date) { return lyn_clone(roster_get_analytics(week_date)); }
+
+// @Permission("roster.manage")
+LynVal *dispatch_auto_schedule(const char *week_date) {
+    LynVal *r = roster_dispatch_auto_schedule(week_date);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("payroll.export")
+LynVal *dispatch_payroll_export(const char *week_date) {
+    LynVal *r = roster_dispatch_payroll_export(week_date);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("roster.manage")
+LynVal *process_queued_jobs(int64_t max_jobs) { return lyn_clone(roster_process_jobs(max_jobs)); }
+
+// @Auth
+LynVal *get_roster_job(int64_t job_id) {
+    LynVal *j = roster_get_job(job_id);
+    return j ? lyn_clone(j) : lyn_obj();
+}
+
+// @Job("auto_schedule_week")
+LynVal *job_auto_schedule_week(LynReqCtx *rc, const LynVal *payload, int64_t job_id, const char *lease) {
+    (void)rc;
+    return roster_run_auto_schedule_job(payload, job_id, lease);
+}
+
+// @Job("export_payroll_csv")
+LynVal *job_export_payroll_csv(LynReqCtx *rc, const LynVal *payload, int64_t job_id, const char *lease) {
+    (void)rc;
+    return roster_run_payroll_export_job(payload, job_id, lease);
+}
+
+// @Endpoint("GET", "/api/health")
+// @Admin(group="Operations", type="stats", title="Roster Health", description="Live department, staff, and shift counts", order=1)
+LynVal *api_roster_health(void) {
+    LynVal *d = db_query_one("SELECT COUNT(*) AS n FROM departments", NULL);
+    LynVal *e = db_query_one("SELECT COUNT(*) AS n FROM employees", NULL);
+    LynVal *s = db_query_one("SELECT COUNT(*) AS n FROM shifts", NULL);
+    LynVal *o = lyn_obj();
+    lyn_obj_set_bool(o, "ok", true);
+    lyn_obj_set_str(o, "app", "ShiftGrid (Lyn-C)");
+    lyn_obj_set_int(o, "departments", d ? lyn_obj_get_int(d, "n", 0) : 0);
+    lyn_obj_set_int(o, "employees", e ? lyn_obj_get_int(e, "n", 0) : 0);
+    lyn_obj_set_int(o, "shifts", s ? lyn_obj_get_int(s, "n", 0) : 0);
+    return o;
+}
+
+// @Endpoint("GET", "/api/holidays")
+LynVal *api_holidays(void) {
+    int yr = atoi(req_query("year"));
+    const char *c = req_query("country");
+    return lyn_clone(roster_holidays(yr ? yr : 2026, *c ? c : "US"));
+}
+
+// @Permission("roster.view")
+// @Endpoint("GET", "/api/roster/forecast")
+// @Admin(group="Operations", type="stats", title="Weekly Forecast", description="Labor cost, hours, and open shifts", order=2)
+LynVal *api_roster_forecast(void) {
+    const char *wk = req_query("week");
+    LynVal *r = roster_list_week(wk);
+    return lyn_clone(lyn_obj_get(r, "summary"));
+}
+
+// @Permission("admin.access")
+// @Admin(group="Staffing", type="table", title="Employees Directory", description="All roster employees and pay rates", order=1)
+// @Endpoint("GET", "/api/admin/employees")
+LynVal *admin_employees(void) {
+    return lyn_clone(roster_demo_accounts());
+}
+
+// @Permission("payroll.export")
+// @Endpoint("GET", "/api/payroll/{jobId}/download")
+LynVal *api_download_payroll(void) {
+    if (!roster_current_user()) { lyn_throw(404, "Payroll export not ready."); return lyn_null(); }
+    int64_t jid = strtoll(req_param("jobId"), NULL, 10);
+    LynVal *job = queue_get(jid);
+    if (!job || strcmp(lyn_obj_get_str(job, "status", ""), "completed") != 0) {
+        lyn_throw(404, "Export job not ready."); return lyn_null();
+    }
+    LynVal *res = lyn_obj_get(job, "result");
+    const char *path = res ? lyn_obj_get_str(res, "storagePath", "") : "";
+    LynReqCtx *rc = lyn_cur_rc();
+    size_t len = 0;
+    char *csv = (rc && rc->app && *path) ? lyn_disk_get(&rc->app->disk, path, &len) : NULL;
+    if (!csv) { lyn_throw(404, "CSV missing."); return lyn_null(); }
+    Page_raw(200, "text/csv; charset=utf-8", csv, len);
+    free(csv);
+    return lyn_null();
+}

@@ -1,0 +1,19 @@
+// @Namespace("app.components")
+#include "lyn.h"
+
+// A button that opens a dialog: <Modal label="Terms" title="Terms of sale" text="Goods can be returned ..." />
+LynNode Modal(LynVal *props) {
+    LynVal *open = state(false);
+    return (
+        <div class="modal-wrap">
+            <button type="button" class="btn" onClick={() => { open = true; }}>{props.label ?? "Open"}</button>
+            {open ? (
+                <div class="modal" role="dialog" aria-modal="true" aria-label={props.title} onKeyDown={(e) => { if (e.key === "Escape") open = false; }}>
+                    <h3>{props.title}</h3>
+                    <p>{props.text}</p>
+                    <button type="button" class="btn btn-primary" autofocus onClick={() => { open = false; }}>Close</button>
+                </div>
+            ) : null}
+        </div>
+    );
+}

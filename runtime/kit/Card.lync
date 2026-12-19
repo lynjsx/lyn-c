@@ -1,0 +1,12 @@
+// @Namespace("app.components")
+#include "lyn.h"
+
+// A box with a heading: <Card title="Orders">...</Card>
+LynNode Card(LynVal *props, const char *children) {
+    return (
+        <section class="card">
+            {props.title ? <h3>{props.title}</h3> : null}
+            {children}
+        </section>
+    );
+}

@@ -1,0 +1,191 @@
+// @Namespace("coop.actions")
+#include "coop.h"
+
+// @Public @RateLimit(30, 60)
+LynVal *sign_in_member(const char *email, const char *password) {
+    LynVal *r = coop_sign_in(email, password);
+    return r ? r : lyn_obj();
+}
+
+// Signs in without a password, so it works only while developing
+// @Public @RateLimit(60, 60)
+LynVal *switch_demo_member(const char *email) {
+    if (!is_dev()) { lyn_throw(404, "Not found"); return lyn_null(); }
+    LynVal *r = coop_switch_demo(email);
+    return r ? r : lyn_obj();
+}
+
+// @Public
+LynVal *sign_out_member(void) { return lyn_bool(coop_sign_out()); }
+
+// @Public @RateLimit(10, 60)
+LynVal *sign_up_member(const char *name, const char *email, const char *phone,
+                       const char *dept, const char *address, double pledge, const char *password) {
+    LynVal *r = coop_sign_up(name, email, phone, dept, address, pledge, password);
+    return r ? r : lyn_obj();
+}
+
+// @Permission("coop.member")
+LynVal *savings_transact(const char *kind, const char *account_type, double amount, const char *note) {
+    LynVal *r = coop_savings_tx(kind, account_type, amount, note);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("coop.member")
+LynVal *apply_loan_rpc(int64_t config_id, double principal, int64_t term_months,
+                       const char *purpose, int64_t comaker1, int64_t comaker2,
+                       int64_t appliance_id, double down_payment) {
+    LynVal *r = coop_apply_loan(config_id, principal, term_months, purpose, comaker1, comaker2, appliance_id, down_payment);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("coop.member")
+LynVal *respond_comaker_rpc(int64_t req_id, const char *decision, const char *note) {
+    LynVal *r = coop_respond_comaker(req_id, decision, note);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("coop.member")
+LynVal *pay_installment_rpc(int64_t loan_id) {
+    LynVal *r = coop_pay_installment(loan_id);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("coop.member")
+LynVal *load_loans_rpc(void) {
+    LynVal *m = coop_current_member();
+    return m ? lyn_clone(coop_loans_data(lyn_obj_get_int(m, "id", 1))) : lyn_obj();
+}
+
+// @Permission("coop.member")
+LynVal *place_order_rpc(int64_t product_id, int64_t qty, const char *pay_method, const char *notes) {
+    LynVal *r = coop_place_order(product_id, qty, pay_method, notes);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("coop.manage")
+LynVal *update_order_status_rpc(int64_t order_id, const char *status) {
+    LynVal *r = coop_update_order_status(order_id, status);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("coop.member")
+LynVal *load_store_rpc(void) {
+    LynVal *m = coop_current_member();
+    return m ? lyn_clone(coop_store_data(lyn_obj_get_int(m, "id", 1))) : lyn_obj();
+}
+
+// @Permission("coop.member")
+LynVal *buy_raffle_tickets_rpc(int64_t raffle_id, int64_t qty) {
+    LynVal *r = coop_buy_tickets(raffle_id, qty);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("coop.manage")
+LynVal *draw_raffle_rpc(int64_t raffle_id) {
+    LynVal *r = coop_draw_raffle(raffle_id);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("coop.member")
+LynVal *load_raffles_rpc(void) {
+    LynVal *m = coop_current_member();
+    return m ? lyn_clone(coop_raffles_data(lyn_obj_get_int(m, "id", 1))) : lyn_obj();
+}
+
+// @Permission("coop.manage")
+LynVal *load_approvals_rpc(void) { return lyn_clone(coop_approvals_data()); }
+
+// @Permission("coop.manage")
+LynVal *review_member_rpc(int64_t member_id, const char *decision) {
+    LynVal *r = coop_review_member(member_id, decision);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("coop.manage")
+LynVal *review_loan_rpc(int64_t loan_id, const char *decision, const char *reason) {
+    LynVal *r = coop_review_loan(loan_id, decision, reason);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("coop.manage")
+LynVal *load_employees_rpc(void) { return lyn_clone(coop_employees_data()); }
+
+// @Permission("coop.manage")
+LynVal *update_loan_config_rpc(int64_t cfg_id, double rate, double max_amt, int64_t max_term) {
+    LynVal *r = coop_update_loan_config(cfg_id, rate, max_amt, max_term);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("coop.manage")
+LynVal *load_board_rpc(void) { return lyn_clone(coop_board_data()); }
+
+// @Permission("coop.board")
+LynVal *vote_loan_rpc(int64_t loan_id, const char *vote, const char *note) {
+    LynVal *r = coop_vote_loan(loan_id, vote, note);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("coop.board")
+LynVal *create_resolution_rpc(const char *title, const char *summary) {
+    LynVal *r = coop_create_resolution(title, summary);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("coop.board")
+LynVal *vote_resolution_rpc(int64_t res_id, const char *vote) {
+    LynVal *r = coop_vote_resolution(res_id, vote);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("coop.manage")
+LynVal *load_petty_cash_rpc(void) { return lyn_clone(coop_petty_cash_data()); }
+
+// @Permission("coop.manage")
+LynVal *record_petty_cash_rpc(const char *kind, const char *category, double amount, const char *payee, const char *purpose) {
+    LynVal *r = coop_record_petty_cash(kind, category, amount, payee, purpose);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+/* =========================================================================
+ * REST v1 Endpoints & Admin Console Panels
+ * ========================================================================= */
+
+// @Permission("coop.manage")
+// @Endpoint("GET", "/api/v1/summary")
+// @Admin(group="Treasury", type="stats", title="BayaniCoop Summary", description="Total members, CBU share capital, savings, and active loans", order=1)
+LynVal *api_v1_summary(void) {
+    LynVal *ms = db_query_one("SELECT COUNT(*) AS cnt, COALESCE(SUM(share_capital),0) AS cbu, COALESCE(SUM(regular_savings),0) AS sav, COALESCE(SUM(time_deposit),0) AS td FROM members WHERE status='active'", NULL);
+    LynVal *ls = db_query_one("SELECT COUNT(*) AS cnt, COALESCE(SUM(remaining_balance),0) AS bal FROM loans WHERE status='active'", NULL);
+    LynVal *o = lyn_obj();
+    lyn_obj_set_bool(o, "ok", true);
+    lyn_obj_set_str(o, "cooperative", "BayaniCoop Multi-Purpose Cooperative (Lyn-C)");
+    lyn_obj_set_int(o, "activeMembers", ms ? lyn_obj_get_int(ms, "cnt", 0) : 0);
+    lyn_obj_set_double(o, "totalShareCapital", ms ? lyn_obj_get_double(ms, "cbu", 0.0) : 0.0);
+    lyn_obj_set_double(o, "totalRegularSavings", ms ? lyn_obj_get_double(ms, "sav", 0.0) : 0.0);
+    lyn_obj_set_double(o, "totalTimeDeposits", ms ? lyn_obj_get_double(ms, "td", 0.0) : 0.0);
+    lyn_obj_set_int(o, "activeLoans", ls ? lyn_obj_get_int(ls, "cnt", 0) : 0);
+    lyn_obj_set_double(o, "activeLoanPortfolio", ls ? lyn_obj_get_double(ls, "bal", 0.0) : 0.0);
+    return o;
+}
+
+// @Permission("coop.manage")
+// @Endpoint("GET", "/api/v1/members")
+// @Admin(group="Members", type="table", title="Cooperative Members", description="Registered cooperative members and share capital balances", order=1)
+LynVal *api_v1_members(void) {
+    return lyn_clone(db_query("SELECT id,member_code,name,email,department,status,share_capital,regular_savings,time_deposit,reward_points FROM members ORDER BY id ASC", NULL));
+}
+
+// @Permission("coop.manage")
+// @Endpoint("GET", "/api/v1/loans")
+// @Admin(group="Treasury", type="table", title="Loan Portfolio", description="All cooperative loan applications and active balances", order=2)
+LynVal *api_v1_loans(void) {
+    return lyn_clone(db_query("SELECT id,loan_number,config_code,principal,term_months,monthly_payment,remaining_balance,status,created_at FROM loans ORDER BY id DESC", NULL));
+}
+
+// @Public
+// @Endpoint("GET", "/api/v1/products")
+// @Admin(group="Coop Mart", type="table", title="Store Inventory", description="Coop Mart appliances and grocery catalog", order=1)
+LynVal *api_v1_products(void) {
+    return lyn_clone(db_query("SELECT id,sku,name,category,retail_price,member_price,stock,appliance_eligible FROM store_products ORDER BY id ASC", NULL));
+}

@@ -1,0 +1,102 @@
+// @Namespace("coop.pages")
+// @Use("coop.actions")
+// @Use("coop.components")
+#include "coop.h"
+
+LynNode RafflesPortal(LynVal *props) {
+    LynVal *m = coop_current_member();
+    int64_t mid = m ? lyn_obj_get_int(m, "id", 1) : 1;
+    bool isStaff = coop_is_staff(m);
+    LynVal *data = state(coop_raffles_data(mid));
+    LynVal *msg = state(lyn_p(lyn_str("")));
+    LynVal *err = state(lyn_p(lyn_str("")));
+
+    fn buyTicket(rid, qty) {
+        msg = ""; err = "";
+        try {
+            await buy_raffle_tickets_rpc(Number(rid), Number(qty));
+            data = await load_raffles_rpc();
+            msg = "Purchased " + qty + " raffle ticket(s)!";
+        } catch (ex) { err = ex.message || String(ex); }
+    }
+
+    fn doDraw(rid) {
+        msg = ""; err = "";
+        try {
+            const r = await draw_raffle_rpc(Number(rid));
+            data = await load_raffles_rpc();
+            msg = "Winner drawn: " + r.winner + " (" + r.ticket + ")!";
+        } catch (ex) { err = ex.message || String(ex); }
+    }
+
+    return (
+        <div class="grid" style="gap:18px;">
+            {msg !== "" ? <div class="alert alert-success">{msg}</div> : null}
+            {err !== "" ? <div class="alert alert-danger">{err}</div> : null}
+
+            <div class="grid grid-2">
+                {data.raffles.map((r) => (
+                    <div key={r.id} class="card">
+                        <div class="card-header">
+                            <div>
+                                <div class="mono" style="font-size:0.75rem;color:var(--muted)">{r.code} · Draw {r.draw_date}</div>
+                                <h2 class="card-title">{r.title}</h2>
+                            </div>
+                            <span class={r.status === "open" ? "badge badge-success" : "badge badge-info"}>{r.status}</span>
+                        </div>
+                        <p style="font-weight:600;margin:0 0 8px;">Grand Prize: {r.prize}</p>
+                        <div class="card-sub" style="margin-bottom:12px;">
+                            Ticket Price: {r.priceFmt} · Sold: {r.soldCount}/{r.max_tickets} · Your Tickets: <strong>{r.myTickets}</strong>
+                        </div>
+                        {r.status === "drawn" ? (
+                            <div class="alert alert-info">Winner: <strong>{r.winner_name}</strong> ({r.winning_ticket})</div>
+                        ) : (
+                            <div class="row-actions">
+                                <button type="button" class="btn btn-primary btn-sm" onClick={() => buyTicket(r.id, 1)}>Buy 1 Ticket ({r.priceFmt})</button>
+                                <button type="button" class="btn btn-sm" onClick={() => buyTicket(r.id, 3)}>Buy 3 Tickets</button>
+                                {isStaff ? (
+                                    <button type="button" class="btn btn-sm" onClick={() => doDraw(r.id)}>🎲 Draw Winner</button>
+                                ) : null}
+                            </div>
+                        )}
+                    </div>
+                ))}
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">My Raffle Tickets ({data.myTickets.length})</h2>
+                        <div class="card-sub">Official numbered cooperative draw entries</div>
+                    </div>
+                </div>
+                {data.myTickets.length === 0 ? (
+                    <div class="empty-state">You have no raffle tickets yet.</div>
+                ) : (
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Ticket Code</th><th>Raffle</th><th>Draw Date</th></tr></thead>
+                            <tbody>
+                                {data.myTickets.map((t) => (
+                                    <tr><td class="mono">{t.ticket_code}</td><td>{t.raffle_title}</td><td class="mono">{t.draw_date}</td></tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+}
+
+// @Route("/raffles")
+LynNode Raffles(LynVal *props) {
+    LynVal *m = coop_current_member();
+    if (!m) { Page_redirect("/login"); return lyn_empty(); }
+    if (strcmp(lyn_obj_get_str(m, "status", ""), "active") != 0) { Page_redirect("/pending"); return lyn_empty(); }
+    return (
+        <Shell title="Raffle Draws" subtitle="Member appreciation raffles with CSPRNG fair draws" activePath="/raffles">
+            <RafflesPortal />
+        </Shell>
+    );
+}

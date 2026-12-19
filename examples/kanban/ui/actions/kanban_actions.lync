@@ -1,0 +1,298 @@
+// @Namespace("kanban.actions")
+#include "kanban.h"
+
+/* ---- Server RPC Actions (callable from browser .lync islands via /_lyn/rpc) ---- */
+
+// @Auth
+LynVal *list_projects(void) {
+    return lyn_clone(kanban_list_projects());
+}
+
+// Signs in without a password, so it works only while developing
+// @Public @RateLimit(60, 60)
+LynVal *switch_user(int64_t user_id) {
+    if (!is_dev()) { lyn_throw(404, "Not found"); return lyn_null(); }
+    LynVal *u = kanban_switch_user(user_id);
+    return u ? u : lyn_null();
+}
+
+// @Public @RateLimit(30, 60)
+LynVal *sign_in_user(const char *email, const char *password) {
+    LynVal *u = kanban_sign_in(email, password);
+    return u ? u : lyn_null();
+}
+
+// @Public
+LynVal *sign_out_user(void) {
+    return lyn_bool(kanban_sign_out());
+}
+
+// @Auth
+LynVal *load_kanban_board(const char *project_code) {
+    return lyn_clone(kanban_load_board(project_code));
+}
+
+// @Auth
+LynVal *fetch_project_metrics(const char *project_code) {
+    LynVal *m = kanban_project_metrics(project_code);
+    return m ? lyn_clone(m) : lyn_obj();
+}
+
+// @Permission("tasks.edit")
+LynVal *move_kanban_task(int64_t task_id, int64_t target_col_id, int64_t before_task_id) {
+    LynVal *r = kanban_move_task(task_id, target_col_id, before_task_id);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("tasks.create")
+LynVal *quick_create_task(int64_t project_id, int64_t column_id, const char *title, int64_t sprint_id) {
+    LynVal *r = kanban_quick_create(project_id, column_id, title, sprint_id);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Auth
+LynVal *get_task_detail(int64_t task_id) {
+    LynVal *d = kanban_get_task_detail(task_id);
+    return d ? lyn_clone(d) : lyn_obj();
+}
+
+// @Permission("tasks.edit")
+LynVal *save_task_detail(int64_t task_id, const char *title, const char *desc, int64_t col_id,
+                         int64_t sprint_id, const char *priority, const char *type,
+                         int64_t pts, int64_t assignee_id, const char *due_date, const char *labels) {
+    bool ok = kanban_save_task_detail(task_id, title, desc, col_id, sprint_id, priority, type, pts, assignee_id, due_date, labels);
+    return lyn_bool(ok);
+}
+
+// @Permission("tasks.delete")
+LynVal *delete_kanban_task(int64_t task_id) {
+    return lyn_bool(kanban_delete_task(task_id));
+}
+
+// @Permission("tasks.edit")
+LynVal *add_checklist_item(int64_t task_id, const char *text) {
+    LynVal *r = kanban_add_checklist(task_id, text);
+    return r ? lyn_clone(r) : lyn_arr();
+}
+
+// @Permission("tasks.edit")
+LynVal *toggle_checklist_item(int64_t task_id, int64_t idx) {
+    LynVal *r = kanban_toggle_checklist(task_id, idx);
+    return r ? lyn_clone(r) : lyn_arr();
+}
+
+// @Permission("tasks.edit")
+LynVal *add_task_comment(int64_t task_id, const char *body) {
+    LynVal *r = kanban_add_comment(task_id, body);
+    return r ? lyn_clone(r) : lyn_arr();
+}
+
+// @Permission("board.manage_columns")
+LynVal *save_board_column(int64_t project_id, int64_t col_id, const char *name, const char *color, int64_t wip_limit) {
+    LynVal *r = kanban_save_column(project_id, col_id, name, color, wip_limit);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Auth
+LynVal *load_sprints_overview(const char *project_code) {
+    return lyn_clone(kanban_load_sprints(project_code));
+}
+
+// @Permission("tasks.edit")
+LynVal *assign_task_sprint(int64_t task_id, int64_t sprint_id) {
+    return lyn_bool(kanban_assign_sprint(task_id, sprint_id));
+}
+
+// @Permission("sprints.manage")
+LynVal *create_sprint(int64_t project_id, const char *name, const char *goal, const char *start_date, const char *end_date) {
+    LynVal *r = kanban_create_sprint(project_id, name, goal, start_date, end_date);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("sprints.manage")
+LynVal *transition_sprint(int64_t sprint_id, const char *status) {
+    LynVal *r = kanban_transition_sprint(sprint_id, status);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Auth
+LynVal *load_team_workload(void) {
+    return lyn_clone(kanban_load_team());
+}
+
+// @Permission("sprints.manage")
+LynVal *send_sprint_digest(const char *recipient) {
+    LynVal *r = kanban_send_digest(recipient);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("insights.view")
+LynVal *load_insights(const char *project_code) {
+    return lyn_clone(kanban_load_insights(project_code));
+}
+
+// @Permission("insights.run_cron")
+LynVal *trigger_scheduled_tasks(void) {
+    LynVal *r = kanban_run_cron();
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("sprints.manage")
+LynVal *dispatch_auto_balance(int64_t project_id) {
+    LynVal *r = kanban_dispatch_auto_balance(project_id);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("insights.export_csv")
+LynVal *dispatch_project_export(int64_t project_id) {
+    LynVal *r = kanban_dispatch_export_csv(project_id);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Permission("insights.run_cron")
+LynVal *process_kanban_jobs(int64_t max_jobs) {
+    LynVal *r = kanban_process_jobs(max_jobs);
+    return r ? lyn_clone(r) : lyn_obj();
+}
+
+// @Auth
+LynVal *get_job_status(int64_t job_id) {
+    LynVal *j = kanban_get_job(job_id);
+    return j ? lyn_clone(j) : lyn_obj();
+}
+
+/* ---- Durable Background Queue Job Handlers ---- */
+
+// @Job("auto_balance_sprint")
+LynVal *job_auto_balance_sprint(LynReqCtx *rc, const LynVal *payload, int64_t job_id, const char *lease) {
+    (void)rc;
+    return kanban_run_auto_balance_job(payload, job_id, lease);
+}
+
+// @Job("export_project_csv")
+LynVal *job_export_project_csv(LynReqCtx *rc, const LynVal *payload, int64_t job_id, const char *lease) {
+    (void)rc;
+    return kanban_run_export_csv_job(payload, job_id, lease);
+}
+
+/* ---- REST Endpoints & Admin Console Panels (/_lyn/admin) ---- */
+
+// @Endpoint("GET", "/api/health")
+// @Admin(group="Dashboard", renderer="stats", label="Workspace Health", description="Live database record counts and queue depth", order=1)
+LynVal *api_health(void) {
+    LynVal *p = db_query_one("SELECT COUNT(*) AS n FROM projects", NULL);
+    LynVal *t = db_query_one("SELECT COUNT(*) AS n FROM tasks", NULL);
+    LynVal *u = db_query_one("SELECT COUNT(*) AS n FROM users", NULL);
+    LynVal *o = lyn_obj();
+    lyn_obj_set_bool(o, "ok", true);
+    lyn_obj_set_str(o, "app", "SprintFlow (Lyn-C)");
+    lyn_obj_set_int(o, "projects", p ? lyn_obj_get_int(p, "n", 0) : 0);
+    lyn_obj_set_int(o, "tasks", t ? lyn_obj_get_int(t, "n", 0) : 0);
+    lyn_obj_set_int(o, "users", u ? lyn_obj_get_int(u, "n", 0) : 0);
+    return o;
+}
+
+// @Endpoint("GET", "/api/projects/metrics")
+// @Auth
+// @Admin(group="Dashboard", renderer="stats", label="Project Metrics & WIP", description="Story-point completion, overdue counts, and per-column WIP status", order=2)
+LynVal *api_project_metrics(void) {
+    const char *proj = req_query("project");
+    LynVal *m = kanban_project_metrics(*proj ? proj : "SFL");
+    return m ? lyn_clone(m) : lyn_obj();
+}
+
+// @Admin(group="Users & Team", renderer="table", label="Workspace Members", description="Browse all registered SprintFlow accounts", order=1)
+// @Endpoint("GET", "/api/admin/users")
+// @Permission("admin.access")
+LynVal *admin_list_users(void) {
+    return lyn_clone(kanban_demo_users());
+}
+
+// @Admin(group="Tasks & Audit", renderer="table", label="Tasks Directory", description="Searchable cross-column task inventory", order=1)
+// @Endpoint("GET", "/api/admin/tasks")
+// @Permission("admin.access")
+LynVal *admin_list_tasks(void) {
+    LynVal *rows = db_query("SELECT id,code,title,priority,type,story_points,due_date FROM tasks ORDER BY id ASC", NULL);
+    return lyn_clone(rows);
+}
+
+// @Endpoint("POST", "/api/tasks/{taskId}/attachments")
+// @Permission("tasks.edit")
+LynVal *api_upload_attachment(void) {
+    LynVal *user = kanban_require_user();
+    if (!user) return lyn_null();
+    int64_t tid = strtoll(req_param("taskId"), NULL, 10);
+    LynVal *task = db_query_one("SELECT id,project_id,code FROM tasks WHERE id=?", lyn_arr1(lyn_int(tid)));
+    if (!task) { lyn_throw(404, "Task not found."); return lyn_null(); }
+
+    LynVal *files = req_files();
+    if (!files || lyn_arr_len(files) == 0) { lyn_throw(422, "No file uploaded."); return lyn_null(); }
+    LynVal *f = lyn_arr_get(files, 0);
+    const char *fname = lyn_obj_get_str(f, "filename", "upload.bin");
+    const char *mime  = lyn_obj_get_str(f, "mime", "application/octet-stream");
+    LynVal *fdata     = lyn_obj_get(f, "data");
+    size_t flen       = (fdata && fdata->type == LYN_STR) ? fdata->u.s.len : 0;
+    if (!lyn_obj_get_bool(f, "safe", false)) {
+        lyn_throw(422, "Disallowed file type (H-11 MIME sniffing rejected upload).");
+        return lyn_null();
+    }
+
+    const char *rel = lyn_fmt("tasks/%lld/%lld_%s", (long long)tid, (long long)time(NULL), fname);
+    LynReqCtx *rc = lyn_cur_rc();
+    if (rc && rc->app) lyn_disk_put(&rc->app->disk, rel, fdata ? fdata->u.s.ptr : "", flen);
+
+    db_exec("INSERT INTO task_attachments (task_id,user_id,file_name,storage_path,mime_type,size_bytes,created_at) VALUES (?,?,?,?,?,?,?)",
+            lyn_arr7(lyn_int(tid), lyn_int(lyn_obj_get_int(user, "id", 1)), lyn_str(fname), lyn_str(rel),
+                     lyn_str(mime), lyn_int((int64_t)flen), lyn_int((int64_t)time(NULL))));
+    int64_t aid = db_last_id();
+    kanban_log_activity(lyn_obj_get_int(task, "project_id", 1), tid, lyn_obj_get_str(user, "name", "User"),
+        "uploaded_file", lyn_fmt("Attached %s to %s", fname, lyn_obj_get_str(task, "code", "")));
+    live_emit("tasks", lyn_p(lyn_obj()));
+
+    LynVal *res = lyn_obj();
+    lyn_obj_set_int(res, "id", aid);
+    lyn_obj_set_int(res, "task_id", tid);
+    lyn_obj_set_str(res, "file_name", fname);
+    lyn_obj_set_str(res, "mime_type", mime);
+    lyn_obj_set_int(res, "size_bytes", (int64_t)flen);
+    lyn_obj_set_str(res, "download_url", lyn_fmt("/api/attachments/%lld/download", (long long)aid));
+    Page_status(201);
+    return res;
+}
+
+// @Endpoint("GET", "/api/attachments/{id}/download")
+// @Auth
+LynVal *api_download_attachment(void) {
+    int64_t aid = strtoll(req_param("id"), NULL, 10);
+    LynVal *att = db_query_one("SELECT file_name,storage_path,mime_type FROM task_attachments WHERE id=?", lyn_arr1(lyn_int(aid)));
+    if (!att) { lyn_throw(404, "Attachment not found."); return lyn_null(); }
+    LynReqCtx *rc = lyn_cur_rc();
+    size_t len = 0;
+    char *bytes = rc && rc->app ? lyn_disk_get(&rc->app->disk, lyn_obj_get_str(att, "storage_path", ""), &len) : NULL;
+    if (!bytes) { lyn_throw(404, "Attachment file missing."); return lyn_null(); }
+    Page_raw(200, lyn_obj_get_str(att, "mime_type", "application/octet-stream"), bytes, len);
+    free(bytes);
+    return lyn_null();
+}
+
+// @Endpoint("GET", "/api/exports/{jobId}/download")
+// @Permission("insights.export_csv")
+LynVal *api_download_export(void) {
+    LynVal *user = kanban_current_user();
+    if (!user) { lyn_throw(404, "Export job not ready."); return lyn_null(); }
+    int64_t jid = strtoll(req_param("jobId"), NULL, 10);
+    LynVal *job = queue_get(jid);
+    if (!job || strcmp(lyn_obj_get_str(job, "status", ""), "completed") != 0) {
+        lyn_throw(404, "Export job is not ready yet.");
+        return lyn_null();
+    }
+    LynVal *res = lyn_obj_get(job, "result");
+    const char *path = res ? lyn_obj_get_str(res, "storagePath", "") : "";
+    LynReqCtx *rc = lyn_cur_rc();
+    size_t len = 0;
+    char *csv = (rc && rc->app && *path) ? lyn_disk_get(&rc->app->disk, path, &len) : NULL;
+    if (!csv) { lyn_throw(404, "Export file not found."); return lyn_null(); }
+    Page_raw(200, "text/csv; charset=utf-8", csv, len);
+    free(csv);
+    return lyn_null();
+}

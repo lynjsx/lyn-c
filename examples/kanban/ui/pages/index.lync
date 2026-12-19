@@ -1,0 +1,754 @@
+// @Namespace("kanban.pages")
+// @Use("kanban.actions")
+// @Use("kanban.components")
+#include "kanban.h"
+
+// @Route("/")
+LynNode Index(LynVal *props) {
+    LynVal *user = kanban_current_user();
+    if (!user) {
+        Page_redirect("/login");
+        return lyn_empty();
+    }
+    const char *qProj = req_query("project");
+    const char *projParam = *qProj ? qProj : "SFL";
+    const char *qPrio = req_query("priority");
+    const char *qSprint = req_query("sprint");
+    const char *qAsg = req_query("assignee");
+    const char *qSearch = req_query("q");
+
+    LynVal *initBoard = kanban_load_board(projParam);
+    LynVal *projObj = lyn_obj_get(initBoard, "project");
+    int64_t projId = projObj ? lyn_obj_get_int(projObj, "id", 1) : 1;
+    const char *projCode = projObj ? lyn_obj_get_str(projObj, "code", "SFL") : "SFL";
+    const char *projName = projObj ? lyn_obj_get_str(projObj, "name", "SprintFlow") : "SprintFlow";
+    const char *projColor = projObj ? lyn_obj_get_str(projObj, "color", "#6366f1") : "#6366f1";
+    int64_t activeSprintId = lyn_obj_get_int(initBoard, "activeSprintId", 0);
+    bool canManageColumns = is_allowed("board.manage_columns");
+    bool canCreateTasks = is_allowed("tasks.create");
+    bool canEditTasks = is_allowed("tasks.edit");
+    bool canDeleteTasks = is_allowed("tasks.delete");
+
+    Page_title(lyn_fmt("%s Board — SprintFlow", projCode));
+
+    LynVal *board = live("tasks", initBoard, "load_kanban_board", lyn_arr1(lyn_str(projCode)));
+    LynVal *metrics = state(kanban_project_metrics(projCode));
+    LynVal *toast = context("toast", lyn_p(lyn_str("")));
+
+    LynVal *priorityFilter = state(lyn_p(lyn_str(*qPrio ? qPrio : "ALL")));
+    LynVal *sprintFilter = state(lyn_p(lyn_str(*qSprint ? qSprint : "ALL")));
+    LynVal *assigneeFilter = state(lyn_p(lyn_int(*qAsg ? strtoll(qAsg, NULL, 10) : 0)));
+    LynVal *search = state(lyn_p(lyn_str(qSearch)));
+
+    /* Drag-and-drop state */
+    LynVal *dragId = state(lyn_p(lyn_int(0)));
+    LynVal *dropColId = state(lyn_p(lyn_int(0)));
+    LynVal *dropBeforeId = state(lyn_p(lyn_int(0)));
+
+    /* Quick-add form state */
+    LynVal *quickColId = state(lyn_p(lyn_int(0)));
+    LynVal *quickTitle = state(lyn_p(lyn_str("")));
+
+    /* Task Detail Drawer state */
+    LynVal *drawerOpen = state(lyn_p(lyn_bool(false)));
+    LynVal *detailId = state(lyn_p(lyn_int(0)));
+    LynVal *detailCode = state(lyn_p(lyn_str("")));
+    LynVal *detailTitle = state(lyn_p(lyn_str("")));
+    LynVal *detailDesc = state(lyn_p(lyn_str("")));
+    LynVal *detailColId = state(lyn_p(lyn_int(0)));
+    LynVal *detailSprintId = state(lyn_p(lyn_int(0)));
+    LynVal *detailPriority = state(lyn_p(lyn_str("medium")));
+    LynVal *detailType = state(lyn_p(lyn_str("feature")));
+    LynVal *detailPts = state(lyn_p(lyn_int(3)));
+    LynVal *detailAssigneeId = state(lyn_p(lyn_int(0)));
+    LynVal *detailDue = state(lyn_p(lyn_str("")));
+    LynVal *detailLabels = state(lyn_p(lyn_str("")));
+    LynVal *detailChecklist = state(lyn_p(lyn_arr()));
+    LynVal *detailComments = state(lyn_p(lyn_arr()));
+    LynVal *detailAttachments = state(lyn_p(lyn_arr()));
+    LynVal *newCheckText = state(lyn_p(lyn_str("")));
+    LynVal *newCommentText = state(lyn_p(lyn_str("")));
+    LynVal *detailSaving = state(lyn_p(lyn_bool(false)));
+    LynVal *detailErr = state(lyn_p(lyn_str("")));
+    LynVal *upBusy = state(lyn_p(lyn_bool(false)));
+    LynVal *upMsg = state(lyn_p(lyn_str("")));
+
+    /* Column Editor Modal state */
+    LynVal *colModalOpen = state(lyn_p(lyn_bool(false)));
+    LynVal *colEditId = state(lyn_p(lyn_int(0)));
+    LynVal *colEditName = state(lyn_p(lyn_str("")));
+    LynVal *colEditColor = state(lyn_p(lyn_str("#6366f1")));
+    LynVal *colEditWip = state(lyn_p(lyn_int(0)));
+    LynVal *colErr = state(lyn_p(lyn_str("")));
+
+    fn refreshAll() {
+        board = await load_kanban_board(projCode);
+        metrics = await fetch_project_metrics(projCode);
+    }
+
+    fn executeMove(taskId, targetColId, beforeTaskId) {
+        if (!taskId || !targetColId) return;
+        dragId = 0;
+        dropColId = 0;
+        dropBeforeId = 0;
+        try {
+            const res = await move_kanban_task(Number(taskId), Number(targetColId), Number(beforeTaskId || 0));
+            await refreshAll();
+            if (res && res.wipExceeded) {
+                toast = "Moved to " + res.columnName + " — WIP limit exceeded (" + res.columnCount + "/" + res.wipLimit + ")!";
+            } else if (res && res.columnName) {
+                toast = "Updated card in " + res.columnName + ".";
+            }
+        } catch (err) {
+            toast = err.message || String(err);
+        }
+    }
+
+    fn openDrawer(taskId) {
+        try {
+            const d = await get_task_detail(Number(taskId));
+            detailId = d.id;
+            detailCode = d.code;
+            detailTitle = d.title;
+            detailDesc = d.description || "";
+            detailColId = d.column_id;
+            detailSprintId = d.sprint_id || 0;
+            detailPriority = d.priority || "medium";
+            detailType = d.type || "feature";
+            detailPts = d.story_points || 0;
+            detailAssigneeId = d.assignee_id || 0;
+            detailDue = d.due_date || "";
+            detailLabels = d.labels || "";
+            detailChecklist = d.checklist || [];
+            detailComments = d.comments || [];
+            detailAttachments = d.attachments || [];
+            newCheckText = "";
+            newCommentText = "";
+            detailErr = "";
+            upMsg = "";
+            drawerOpen = true;
+        } catch (err) {
+            toast = err.message || String(err);
+        }
+    }
+
+    fn closeDrawer() {
+        drawerOpen = false;
+        detailErr = "";
+    }
+
+    fn submitQuickAdd(e) {
+        e.preventDefault();
+        if (!quickTitle.trim() || !quickColId) return;
+        try {
+            const created = await quick_create_task(projId, quickColId, quickTitle, activeSprintId);
+            quickTitle = "";
+            quickColId = 0;
+            await refreshAll();
+            toast = "Created " + created.code + ".";
+        } catch (err) {
+            toast = err.message || String(err);
+        }
+    }
+
+    fn submitDetail(e) {
+        e.preventDefault();
+        detailSaving = true;
+        detailErr = "";
+        try {
+            await save_task_detail(
+                detailId, detailTitle, detailDesc, Number(detailColId), Number(detailSprintId),
+                detailPriority, detailType, Number(detailPts), Number(detailAssigneeId), detailDue, detailLabels
+            );
+            await refreshAll();
+            toast = "Saved " + detailCode + ".";
+            drawerOpen = false;
+        } catch (err) {
+            detailErr = err.message || String(err);
+        }
+        detailSaving = false;
+    }
+
+    fn removeTask() {
+        if (!detailId) return;
+        try {
+            await delete_kanban_task(detailId);
+            await refreshAll();
+            toast = "Deleted " + detailCode + ".";
+            drawerOpen = false;
+        } catch (err) {
+            detailErr = err.message || String(err);
+        }
+    }
+
+    fn submitChecklist(e) {
+        e.preventDefault();
+        if (!newCheckText.trim()) return;
+        try {
+            detailChecklist = await add_checklist_item(detailId, newCheckText);
+            newCheckText = "";
+            await refreshAll();
+        } catch (err) {
+            detailErr = err.message || String(err);
+        }
+    }
+
+    fn toggleCheck(idx) {
+        try {
+            detailChecklist = await toggle_checklist_item(detailId, idx);
+            await refreshAll();
+        } catch (err) {
+            detailErr = err.message || String(err);
+        }
+    }
+
+    fn submitComment(e) {
+        e.preventDefault();
+        if (!newCommentText.trim()) return;
+        try {
+            detailComments = await add_task_comment(detailId, newCommentText);
+            newCommentText = "";
+            await refreshAll();
+        } catch (err) {
+            detailErr = err.message || String(err);
+        }
+    }
+
+    fn uploadFile(e) {
+        if (!e.target.files || !e.target.files[0] || !detailId) return;
+        upBusy = true;
+        upMsg = "";
+        detailErr = "";
+        try {
+            const fd = new FormData();
+            fd.append("file", e.target.files[0]);
+            const csrf = (document.querySelector('meta[name="csrf-token"]') || {}).content || "";
+            const resp = await fetch("/api/tasks/" + detailId + "/attachments", {
+                method: "POST",
+                headers: csrf ? { "X-CSRF-Token": csrf } : {},
+                body: fd
+            });
+            const data = await resp.json();
+            if (!resp.ok) throw new Error(data.error || "Upload failed");
+            upMsg = "Uploaded " + data.file_name + " (100%)";
+            const d = await get_task_detail(detailId);
+            detailAttachments = d.attachments || [];
+            await refreshAll();
+        } catch (err) {
+            detailErr = err.message || String(err);
+        }
+        e.target.value = "";
+        upBusy = false;
+    }
+
+    fn openColModal(cid, name, color, wip) {
+        colEditId = cid;
+        colEditName = name;
+        colEditColor = color;
+        colEditWip = wip;
+        colErr = "";
+        colModalOpen = true;
+    }
+
+    fn submitColumn(e) {
+        e.preventDefault();
+        colErr = "";
+        try {
+            await save_board_column(projId, Number(colEditId), colEditName, colEditColor, Number(colEditWip));
+            await refreshAll();
+            toast = colEditId > 0 ? "Column updated." : "Column added to board.";
+            colModalOpen = false;
+        } catch (err) {
+            colErr = err.message || String(err);
+        }
+    }
+
+    return (
+        <div class="page">
+            <header class="page-head">
+                <div>
+                    <div class="row-gap">
+                        <span class="proj-key-badge" style={"background:" + projColor}>{projCode}</span>
+                        <h1>{projName}</h1>
+                    </div>
+                    <p class="muted">
+                        Drag cards across columns or drop onto any card to reorder · Native C11 SSR + Fine-Grained Islands
+                    </p>
+                </div>
+
+                <div class="head-actions">
+                    {canManageColumns ? (
+                        <button type="button" class="btn btn-ghost" onClick={() => openColModal(0, "", "#6366f1", 0)}>
+                            + Add Column
+                        </button>
+                    ) : null}
+                    {canCreateTasks ? (
+                        <button
+                            type="button"
+                            class="btn btn-primary"
+                            onClick={() => {
+                                quickColId = (board.columns[1] ? board.columns[1].id : (board.columns[0] ? board.columns[0].id : 0));
+                                quickTitle = "";
+                            }}
+                        >
+                            + New Task
+                        </button>
+                    ) : null}
+                </div>
+            </header>
+
+            <section class="kpi-strip">
+                <div class="kpi-card">
+                    <div class="kpi-label">Open Tasks</div>
+                    <div class="kpi-val">{metrics.openTasks}</div>
+                    <div class="kpi-sub">{metrics.doneTasks} completed · {metrics.totalTasks} total</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Sprint Completion</div>
+                    <div class="kpi-val">{metrics.completionPct}%</div>
+                    <div class="kpi-sub">{metrics.donePoints} / {metrics.totalPoints} story points</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Unassigned</div>
+                    <div class={metrics.unassignedTasks > 0 ? "kpi-val text-warn" : "kpi-val"}>{metrics.unassignedTasks}</div>
+                    <div class="kpi-sub">Balance on Sprints page</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Alerts (WIP / Overdue)</div>
+                    <div class={(metrics.wipAlerts + metrics.overdueTasks) > 0 ? "kpi-val text-danger" : "kpi-val"}>
+                        {metrics.wipAlerts + metrics.overdueTasks}
+                    </div>
+                    <div class="kpi-sub">{metrics.wipAlerts} WIP · {metrics.overdueTasks} overdue</div>
+                </div>
+            </section>
+
+            <section class="toolbar">
+                <div class="filter-group">
+                    <button
+                        type="button"
+                        class={priorityFilter === "ALL" ? "chip active" : "chip"}
+                        onClick={() => { priorityFilter = "ALL"; }}
+                    >
+                        All Priorities
+                    </button>
+                    {["urgent", "high", "medium", "low"].map((pr) => (
+                        <button
+                            key={pr}
+                            type="button"
+                            class={priorityFilter === pr ? "chip active" : "chip"}
+                            onClick={() => { priorityFilter = pr; }}
+                        >
+                            {pr.slice(0, 1).toUpperCase() + pr.slice(1)}
+                        </button>
+                    ))}
+                </div>
+
+                <div class="toolbar-right">
+                    <select class="compact-select" value={sprintFilter} onChange={(e) => { sprintFilter = e.target.value; }}>
+                        <option value="ALL">All Sprints &amp; Backlog</option>
+                        <option value="active">Active Sprint Only</option>
+                        <option value="backlog">Backlog Only</option>
+                        {board.sprints.map((sp) => (
+                            <option key={sp.id} value={String(sp.id)}>{sp.name}</option>
+                        ))}
+                    </select>
+
+                    <select class="compact-select" value={String(assigneeFilter)} onChange={(e) => { assigneeFilter = Number(e.target.value); }}>
+                        <option value="0">All Assignees</option>
+                        {board.users.map((u) => (
+                            <option key={u.id} value={String(u.id)}>{u.name}</option>
+                        ))}
+                    </select>
+
+                    <input
+                        type="search"
+                        class="search-input"
+                        placeholder="Search code, title, label..."
+                        value={search}
+                        onInput={(e) => { search = e.target.value; }}
+                    />
+                </div>
+            </section>
+
+            <section class="kanban-board">
+                {board.columns.map((col) => (
+                    <div
+                        key={col.id}
+                        data-col-id={col.id}
+                        class={
+                            "kanban-col"
+                            + (dropColId === col.id && dragId > 0 ? " drop-target" : "")
+                            + (col.wip_limit > 0 && board.tasks.filter((t) => t.column_id === col.id && (priorityFilter === "ALL" || t.priority === priorityFilter) && (sprintFilter === "ALL" || (sprintFilter === "backlog" && t.sprint_id === 0) || (sprintFilter === "active" && t.sprint_id === activeSprintId) || (Number(sprintFilter) > 0 && t.sprint_id === Number(sprintFilter))) && (assigneeFilter === 0 || t.assignee_id === assigneeFilter) && (search.trim() === "" || (t.code + " " + t.title + " " + t.labels_csv + " " + t.assignee_name).toLowerCase().includes(search.trim().toLowerCase()))).length > col.wip_limit ? " wip-exceeded" : "")
+                        }
+                        onDragOver={(e) => {
+                            e.preventDefault();
+                            if (dropColId !== col.id) dropColId = col.id;
+                            if (dropBeforeId !== 0) dropBeforeId = 0;
+                        }}
+                        onDrop={(e) => {
+                            e.preventDefault();
+                            const tid = dragId > 0 ? dragId : Number(e.dataTransfer ? e.dataTransfer.getData("text/plain") : 0);
+                            executeMove(tid, col.id, 0);
+                        }}
+                    >
+                        <div class="col-head">
+                            <div class="row-gap">
+                                <span class="dot" style={"background:" + col.color}></span>
+                                <h2 class="col-title">{col.name}</h2>
+                                <span class={col.wip_limit > 0 && board.tasks.filter((t) => t.column_id === col.id).length > col.wip_limit ? "col-count wip-warn" : "col-count"}>
+                                    {board.tasks.filter((t) => t.column_id === col.id && (priorityFilter === "ALL" || t.priority === priorityFilter) && (sprintFilter === "ALL" || (sprintFilter === "backlog" && t.sprint_id === 0) || (sprintFilter === "active" && t.sprint_id === activeSprintId) || (Number(sprintFilter) > 0 && t.sprint_id === Number(sprintFilter))) && (assigneeFilter === 0 || t.assignee_id === assigneeFilter) && (search.trim() === "" || (t.code + " " + t.title + " " + t.labels_csv + " " + t.assignee_name).toLowerCase().includes(search.trim().toLowerCase()))).length}{col.wip_limit > 0 ? "/" + col.wip_limit : ""}
+                                </span>
+                            </div>
+                            <div class="row-gap">
+                                {canManageColumns ? (
+                                    <button
+                                        type="button"
+                                        class="icon-btn"
+                                        title="Edit column & WIP limit"
+                                        onClick={() => openColModal(col.id, col.name, col.color, col.wip_limit)}
+                                    >
+                                        ✎
+                                    </button>
+                                ) : null}
+                                {canCreateTasks ? (
+                                    <button
+                                        type="button"
+                                        class="icon-btn"
+                                        title="Quick-add task"
+                                        onClick={() => { quickColId = col.id; quickTitle = ""; }}
+                                    >
+                                        +
+                                    </button>
+                                ) : null}
+                            </div>
+                        </div>
+
+                        {quickColId === col.id ? (
+                            <form class="quick-form" onSubmit={submitQuickAdd}>
+                                <input
+                                    type="text"
+                                    class="quick-input"
+                                    placeholder="Task title (Enter to add)..."
+                                    value={quickTitle}
+                                    onInput={(e) => { quickTitle = e.target.value; }}
+                                    required
+                                />
+                                <div class="row-gap">
+                                    <button type="submit" class="btn btn-sm btn-primary">Add</button>
+                                    <button type="button" class="btn btn-sm btn-ghost" onClick={() => { quickColId = 0; }}>Cancel</button>
+                                </div>
+                            </form>
+                        ) : null}
+
+                        <div class="col-cards">
+                            {board.tasks.filter((t) => t.column_id === col.id && (priorityFilter === "ALL" || t.priority === priorityFilter) && (sprintFilter === "ALL" || (sprintFilter === "backlog" && t.sprint_id === 0) || (sprintFilter === "active" && t.sprint_id === activeSprintId) || (Number(sprintFilter) > 0 && t.sprint_id === Number(sprintFilter))) && (assigneeFilter === 0 || t.assignee_id === assigneeFilter) && (search.trim() === "" || (t.code + " " + t.title + " " + t.labels_csv + " " + t.assignee_name).toLowerCase().includes(search.trim().toLowerCase()))).length === 0 ? (
+                                <div class="empty-col">Drop task here</div>
+                            ) : null}
+
+                            {board.tasks.filter((t) => t.column_id === col.id && (priorityFilter === "ALL" || t.priority === priorityFilter) && (sprintFilter === "ALL" || (sprintFilter === "backlog" && t.sprint_id === 0) || (sprintFilter === "active" && t.sprint_id === activeSprintId) || (Number(sprintFilter) > 0 && t.sprint_id === Number(sprintFilter))) && (assigneeFilter === 0 || t.assignee_id === assigneeFilter) && (search.trim() === "" || (t.code + " " + t.title + " " + t.labels_csv + " " + t.assignee_name).toLowerCase().includes(search.trim().toLowerCase()))).map((task) => (
+                                <article
+                                    key={task.id}
+                                    data-task-id={task.id}
+                                    draggable="true"
+                                    class={
+                                        "task-card prio-border-" + task.priority
+                                        + (dragId === task.id ? " dragging" : "")
+                                        + (dropBeforeId === task.id && dragId !== task.id ? " drop-before" : "")
+                                    }
+                                    onDragStart={(e) => {
+                                        dragId = task.id;
+                                        if (e.dataTransfer) {
+                                            e.dataTransfer.effectAllowed = "move";
+                                            e.dataTransfer.setData("text/plain", String(task.id));
+                                        }
+                                    }}
+                                    onDragOver={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        if (dropColId !== col.id) dropColId = col.id;
+                                        if (dropBeforeId !== task.id) dropBeforeId = task.id;
+                                    }}
+                                    onDrop={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        const tid = dragId > 0 ? dragId : Number(e.dataTransfer ? e.dataTransfer.getData("text/plain") : 0);
+                                        executeMove(tid, col.id, task.id);
+                                    }}
+                                    onDragEnd={() => {
+                                        dragId = 0;
+                                        dropColId = 0;
+                                        dropBeforeId = 0;
+                                    }}
+                                    onClick={() => openDrawer(task.id)}
+                                >
+                                    <div class="card-top">
+                                        <span class="task-code">{task.code}</span>
+                                        <div class="row-gap">
+                                            <span class={"type-pill type-" + task.type}>{task.type.toUpperCase()}</span>
+                                            <span class="pts-pill">{task.story_points}pt</span>
+                                        </div>
+                                    </div>
+
+                                    <h3 class="card-title">{task.title}</h3>
+
+                                    {task.labels.length > 0 ? (
+                                        <div class="label-row">
+                                            {task.labels.slice(0, 3).map((lb) => (
+                                                <span key={lb} class="label-chip">{lb}</span>
+                                            ))}
+                                        </div>
+                                    ) : null}
+
+                                    <div class="card-foot">
+                                        <div class="card-meta">
+                                            <span class={"prio-dot prio-" + task.priority} title={task.priority}></span>
+                                            {task.check_total > 0 ? (
+                                                <span class={task.check_done === task.check_total ? "meta-tag meta-done" : "meta-tag"}>
+                                                    ☑ {task.check_done}/{task.check_total}
+                                                </span>
+                                            ) : null}
+                                            {task.comments_count > 0 ? <span class="meta-tag">💬 {task.comments_count}</span> : null}
+                                            {task.attachments_count > 0 ? <span class="meta-tag">📎 {task.attachments_count}</span> : null}
+                                            {task.due_date !== "" ? (
+                                                <span class={task.is_overdue && !col.is_done ? "meta-tag meta-overdue" : "meta-tag"}>
+                                                    📅 {task.due_short}
+                                                </span>
+                                            ) : null}
+                                        </div>
+
+                                        <div class="card-controls">
+                                            {col.prev_col_id > 0 ? (
+                                                <button
+                                                    type="button"
+                                                    class="move-btn"
+                                                    title="Move to previous column"
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        executeMove(task.id, col.prev_col_id, 0);
+                                                    }}
+                                                >
+                                                    ←
+                                                </button>
+                                            ) : null}
+                                            {col.next_col_id > 0 ? (
+                                                <button
+                                                    type="button"
+                                                    class="move-btn"
+                                                    title="Move to next column"
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        executeMove(task.id, col.next_col_id, 0);
+                                                    }}
+                                                >
+                                                    →
+                                                </button>
+                                            ) : null}
+                                            <span class="mini-avatar" style={"background:" + task.assignee_color} title={task.assignee_name}>
+                                                {task.assignee_initials}
+                                            </span>
+                                        </div>
+                                    </div>
+                                </article>
+                            ))}
+                        </div>
+                    </div>
+                ))}
+            </section>
+
+            {drawerOpen ? (
+                <div class="drawer-backdrop" style="z-index: 2000" onClick={closeDrawer}>
+                    <div class="drawer-panel" role="dialog" aria-modal="true" onClick={(e) => { e.stopPropagation(); }}>
+                        <div class="drawer-head">
+                            <div class="row-gap">
+                                <span class="proj-key-badge" style={"background:" + projColor}>{detailCode}</span>
+                                <h2>Edit Task</h2>
+                            </div>
+                            <button type="button" class="icon-btn" onClick={closeDrawer}>×</button>
+                        </div>
+
+                        <div class="drawer-body">
+                            <form class="stack" onSubmit={submitDetail}>
+                                <label class="field">
+                                    <span>Title</span>
+                                    <input type="text" value={detailTitle} onInput={(e) => { detailTitle = e.target.value; }} required />
+                                </label>
+
+                                <label class="field">
+                                    <span>Description</span>
+                                    <textarea rows="3" value={detailDesc} onInput={(e) => { detailDesc = e.target.value; }}></textarea>
+                                </label>
+
+                                <div class="form-grid-2">
+                                    <label class="field">
+                                        <span>Column</span>
+                                        <select value={String(detailColId)} onChange={(e) => { detailColId = Number(e.target.value); }}>
+                                            {board.columns.map((c) => <option key={c.id} value={String(c.id)}>{c.name}</option>)}
+                                        </select>
+                                    </label>
+                                    <label class="field">
+                                        <span>Sprint</span>
+                                        <select value={String(detailSprintId)} onChange={(e) => { detailSprintId = Number(e.target.value); }}>
+                                            <option value="0">Backlog (Unscheduled)</option>
+                                            {board.sprints.map((sp) => <option key={sp.id} value={String(sp.id)}>{sp.name}</option>)}
+                                        </select>
+                                    </label>
+                                </div>
+
+                                <div class="form-grid-3">
+                                    <label class="field">
+                                        <span>Priority</span>
+                                        <select value={detailPriority} onChange={(e) => { detailPriority = e.target.value; }}>
+                                            <option value="urgent">Urgent</option>
+                                            <option value="high">High</option>
+                                            <option value="medium">Medium</option>
+                                            <option value="low">Low</option>
+                                        </select>
+                                    </label>
+                                    <label class="field">
+                                        <span>Type</span>
+                                        <select value={detailType} onChange={(e) => { detailType = e.target.value; }}>
+                                            <option value="feature">Feature</option>
+                                            <option value="bug">Bug</option>
+                                            <option value="chore">Chore</option>
+                                            <option value="spike">Spike</option>
+                                        </select>
+                                    </label>
+                                    <label class="field">
+                                        <span>Points</span>
+                                        <input type="number" min="0" max="40" value={String(detailPts)} onInput={(e) => { detailPts = Number(e.target.value); }} />
+                                    </label>
+                                </div>
+
+                                <div class="form-grid-2">
+                                    <label class="field">
+                                        <span>Assignee</span>
+                                        <select value={String(detailAssigneeId)} onChange={(e) => { detailAssigneeId = Number(e.target.value); }}>
+                                            <option value="0">Unassigned</option>
+                                            {board.users.map((u) => <option key={u.id} value={String(u.id)}>{u.name}</option>)}
+                                        </select>
+                                    </label>
+                                    <label class="field">
+                                        <span>Due Date</span>
+                                        <input type="date" value={detailDue} onInput={(e) => { detailDue = e.target.value; }} />
+                                    </label>
+                                </div>
+
+                                <label class="field">
+                                    <span>Labels (comma-separated)</span>
+                                    <input type="text" value={detailLabels} onInput={(e) => { detailLabels = e.target.value; }} placeholder="kanban, backend, ux" />
+                                </label>
+
+                                {detailErr !== "" ? <div class="alert alert-danger">{detailErr}</div> : null}
+
+                                <div class="row-between">
+                                    {canDeleteTasks ? (
+                                        <button type="button" class="btn btn-sm btn-danger" onClick={removeTask}>Delete Task</button>
+                                    ) : <span></span>}
+                                    {canEditTasks ? (
+                                        <button type="submit" class="btn btn-primary" disabled={detailSaving}>
+                                            {detailSaving ? "Saving..." : "Save Changes"}
+                                        </button>
+                                    ) : null}
+                                </div>
+                            </form>
+
+                            <hr class="sep" />
+
+                            <section class="drawer-section">
+                                <h3>Subtask Checklist ({detailChecklist.length})</h3>
+                                <div class="checklist">
+                                    {detailChecklist.map((item, idx) => (
+                                        <label key={idx} class={item.done ? "check-row done" : "check-row"}>
+                                            <input type="checkbox" checked={item.done} onChange={() => toggleCheck(idx)} />
+                                            <span>{item.text}</span>
+                                        </label>
+                                    ))}
+                                </div>
+                                <form class="inline-form" onSubmit={submitChecklist}>
+                                    <input type="text" placeholder="Add subtask..." value={newCheckText} onInput={(e) => { newCheckText = e.target.value; }} />
+                                    <button type="submit" class="btn btn-sm btn-ghost">Add</button>
+                                </form>
+                            </section>
+
+                            <hr class="sep" />
+
+                            <section class="drawer-section">
+                                <div class="row-between">
+                                    <h3>Attachments ({detailAttachments.length})</h3>
+                                    <span class="small muted">Multipart upload + H-11 MIME sniffing</span>
+                                </div>
+                                <div class="upload-box">
+                                    <input type="file" onChange={uploadFile} disabled={upBusy} />
+                                    {upMsg !== "" ? <div class="small ok-text">{upMsg}</div> : null}
+                                </div>
+                                {detailAttachments.length > 0 ? (
+                                    <div class="att-list">
+                                        {detailAttachments.map((a) => (
+                                            <a key={a.id} href={a.download_url} class="att-item" data-reload>
+                                                <span>📎 {a.file_name}</span>
+                                                <span class="small muted">{a.size_kb} KB</span>
+                                            </a>
+                                        ))}
+                                    </div>
+                                ) : <div class="small muted">No files attached yet.</div>}
+                            </section>
+
+                            <hr class="sep" />
+
+                            <section class="drawer-section">
+                                <h3>Discussion ({detailComments.length})</h3>
+                                <div class="comment-list">
+                                    {detailComments.map((c) => (
+                                        <div key={c.id} class="comment-card">
+                                            <div class="row-between small">
+                                                <strong>{c.author}</strong>
+                                                <span class="muted">{c.at}</span>
+                                            </div>
+                                            <p>{c.body}</p>
+                                        </div>
+                                    ))}
+                                </div>
+                                <form class="inline-form" onSubmit={submitComment}>
+                                    <input type="text" placeholder="Write a comment..." value={newCommentText} onInput={(e) => { newCommentText = e.target.value; }} />
+                                    <button type="submit" class="btn btn-sm btn-primary">Post</button>
+                                </form>
+                            </section>
+                        </div>
+                    </div>
+                </div>
+            ) : null}
+
+            {colModalOpen ? (
+                <div class="modal-backdrop" style="z-index: 2100" onClick={() => { colModalOpen = false; }}>
+                    <div class="modal-card" role="dialog" aria-modal="true" onClick={(e) => { e.stopPropagation(); }}>
+                        <div class="modal-head">
+                            <h2>{colEditId > 0 ? "Edit Column" : "Add Board Column"}</h2>
+                            <button type="button" class="icon-btn" onClick={() => { colModalOpen = false; }}>×</button>
+                        </div>
+                        <form class="stack" onSubmit={submitColumn}>
+                            <label class="field">
+                                <span>Column Name</span>
+                                <input type="text" value={colEditName} onInput={(e) => { colEditName = e.target.value; }} placeholder="e.g. QA Testing" required />
+                            </label>
+                            <div class="form-grid-2">
+                                <label class="field">
+                                    <span>Accent Color</span>
+                                    <input type="color" value={colEditColor} onInput={(e) => { colEditColor = e.target.value; }} />
+                                </label>
+                                <label class="field">
+                                    <span>WIP Limit (0 = unlimited)</span>
+                                    <input type="number" min="0" max="50" value={String(colEditWip)} onInput={(e) => { colEditWip = Number(e.target.value); }} />
+                                </label>
+                            </div>
+                            {colErr !== "" ? <div class="alert alert-danger">{colErr}</div> : null}
+                            <div class="row-between">
+                                <button type="button" class="btn btn-ghost" onClick={() => { colModalOpen = false; }}>Cancel</button>
+                                <button type="submit" class="btn btn-primary">{colEditId > 0 ? "Save Column" : "Create Column"}</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            ) : null}
+        </div>
+    );
+}

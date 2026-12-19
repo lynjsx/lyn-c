@@ -1,0 +1,23 @@
+// @Namespace("app.components")
+#include "lyn.h"
+
+// Rows of a query, searched in the browser:
+// <DataTable rows={rows} columns={columns} />, where columns is a list of { key, label }
+LynNode DataTable(LynVal *props) {
+    LynVal *rows = lyn_prop(props, "rows");
+    LynVal *columns = lyn_prop(props, "columns");
+    LynVal *search = state("");
+    return (
+        <div class="data-table">
+            <input type="search" placeholder="Search" value={search} onInput={(e) => { search = e.target.value; }} />
+            <table class="table">
+                <thead><tr>{columns.map((c) => <th>{c.label}</th>)}</tr></thead>
+                <tbody>
+                    {rows.filter((r) => search === "" || columns.map((c) => r[c.key]).join(" ").toLowerCase().includes(search.toLowerCase())).map((r) => (
+                        <tr>{columns.map((c) => <td>{r[c.key]}</td>)}</tr>
+                    ))}
+                </tbody>
+            </table>
+        </div>
+    );
+}

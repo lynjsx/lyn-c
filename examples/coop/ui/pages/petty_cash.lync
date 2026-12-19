@@ -1,0 +1,112 @@
+// @Namespace("coop.pages")
+// @Use("coop.actions")
+// @Use("coop.components")
+#include "coop.h"
+
+LynNode PettyCashPortal(LynVal *props) {
+    LynVal *m = coop_current_member();
+    bool isStaff = coop_is_staff(m);
+    LynVal *data = state(coop_petty_cash_data());
+    LynVal *kind = state(lyn_p(lyn_str("disburse")));
+    LynVal *cat = state(lyn_p(lyn_str("Office Supplies")));
+    LynVal *amt = state(lyn_p(lyn_str("500")));
+    LynVal *payee = state(lyn_p(lyn_str("")));
+    LynVal *purpose = state(lyn_p(lyn_str("")));
+    LynVal *msg = state(lyn_p(lyn_str("")));
+    LynVal *err = state(lyn_p(lyn_str("")));
+
+    fn postVoucher(e) {
+        e.preventDefault(); msg = ""; err = "";
+        try {
+            data = await record_petty_cash_rpc(kind, cat, Number(amt), payee, purpose);
+            payee = ""; purpose = "";
+            msg = "Petty cash voucher posted!";
+        } catch (ex) { err = ex.message || String(ex); }
+    }
+
+    return (
+        <div class="grid" style="gap:18px;">
+            <div class="grid grid-3">
+                <div class="stat-card"><span class="stat-label">Imprest Fund Balance</span><span class="stat-value">{data.balanceFmt}</span><span class="stat-note">Available cash on hand</span></div>
+                <div class="stat-card"><span class="stat-label">Total Replenished</span><span class="stat-value">{data.totalInFmt}</span><span class="stat-note">Treasury transfers in</span></div>
+                <div class="stat-card"><span class="stat-label">Total Disbursed</span><span class="stat-value">{data.totalOutFmt}</span><span class="stat-note">Vouchered branch expenses</span></div>
+            </div>
+
+            {msg !== "" ? <div class="alert alert-success">{msg}</div> : null}
+            {err !== "" ? <div class="alert alert-danger">{err}</div> : null}
+
+            <div class="grid grid-2">
+                {isStaff ? (
+                    <div class="card">
+                        <div class="card-header">
+                            <div>
+                                <h2 class="card-title">Record Petty Cash Voucher</h2>
+                                <div class="card-sub">Log branch disbursements or treasury replenishments</div>
+                            </div>
+                        </div>
+                        <form class="form-grid" onSubmit={postVoucher}>
+                            <div class="field">
+                                <label>Voucher Type</label>
+                                <select value={kind} onChange={(e) => { kind = e.target.value; }}>
+                                    <option value="disburse">Expense Disbursement</option>
+                                    <option value="replenish">Fund Replenishment</option>
+                                </select>
+                            </div>
+                            <div class="field">
+                                <label>Category</label>
+                                <select value={cat} onChange={(e) => { cat = e.target.value; }}>
+                                    <option value="Office Supplies">Office Supplies</option>
+                                    <option value="Utilities & Logistics">Utilities &amp; Logistics</option>
+                                    <option value="Member Assembly">Member Assembly</option>
+                                    <option value="Fund Replenishment">Fund Replenishment</option>
+                                </select>
+                            </div>
+                            <div class="field"><label>Amount (₱)</label><input type="number" min="10" step="10" value={amt} onInput={(e) => { amt = e.target.value; }} required /></div>
+                            <div class="field"><label>Payee / Source</label><input type="text" value={payee} onInput={(e) => { payee = e.target.value; }} placeholder="e.g. National Book Store" required /></div>
+                            <div class="field full"><label>Purpose</label><input type="text" value={purpose} onInput={(e) => { purpose = e.target.value; }} placeholder="Receipt description..." required /></div>
+                            <div class="field full"><button class="btn btn-primary" type="submit">Post Voucher</button></div>
+                        </form>
+                    </div>
+                ) : null}
+
+                <div class="card">
+                    <div class="card-header">
+                        <div>
+                            <h2 class="card-title">Petty Cash Ledger ({data.vouchers.length})</h2>
+                            <div class="card-sub">Audited voucher log</div>
+                        </div>
+                    </div>
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Voucher</th><th>Date</th><th>Category</th><th>Payee</th><th class="num">Amount</th></tr></thead>
+                            <tbody>
+                                {data.vouchers.map((v) => (
+                                    <tr key={v.id}>
+                                        <td class="mono">{v.voucher_no}</td>
+                                        <td class="mono">{v.created_at}</td>
+                                        <td><span class={v.kind === "replenish" ? "badge badge-success" : "badge"}>{v.category}</span></td>
+                                        <td>{v.payee}<div class="card-sub">{v.purpose}</div></td>
+                                        <td class="num">{v.kind === "replenish" ? "+" : "-"}{v.amountFmt}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+}
+
+// @Route("/petty-cash")
+LynNode PettyCash(LynVal *props) {
+    LynVal *m = coop_current_member();
+    if (!m) { Page_redirect("/login"); return lyn_empty(); }
+    if (strcmp(lyn_obj_get_str(m, "status", ""), "active") != 0) { Page_redirect("/pending"); return lyn_empty(); }
+    if (!is_allowed("coop.manage")) { Page_redirect("/"); return lyn_empty(); }
+    return (
+        <Shell title="Petty Cash" subtitle="Imprest petty cash custody, expense vouchers & replenishments" activePath="/petty-cash">
+            <PettyCashPortal />
+        </Shell>
+    );
+}

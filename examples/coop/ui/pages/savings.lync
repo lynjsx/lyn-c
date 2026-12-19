@@ -1,0 +1,101 @@
+// @Namespace("coop.pages")
+// @Use("coop.actions")
+// @Use("coop.components")
+#include "coop.h"
+
+LynNode SavingsManager(LynVal *props) {
+    LynVal *m = coop_current_member();
+    int64_t mid = m ? lyn_obj_get_int(m, "id", 1) : 1;
+    LynVal *data = state(coop_balances_data(mid));
+    LynVal *kind = state(lyn_p(lyn_str("deposit")));
+    LynVal *acct = state(lyn_p(lyn_str("regularSavings")));
+    LynVal *amount = state(lyn_p(lyn_str("2500")));
+    LynVal *note = state(lyn_p(lyn_str("")));
+    LynVal *msg = state(lyn_p(lyn_str("")));
+    LynVal *err = state(lyn_p(lyn_str("")));
+    LynVal *busy = state(lyn_p(lyn_bool(false)));
+
+    fn doSubmit(e) {
+        e.preventDefault();
+        busy = true; msg = ""; err = "";
+        try {
+            data = await savings_transact(kind, acct, Number(amount), note);
+            msg = "Transaction posted successfully!";
+            note = "";
+        } catch (ex) {
+            err = ex.message || String(ex);
+        }
+        busy = false;
+    }
+
+    return (
+        <div class="grid grid-2">
+            <div class="card">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">Deposit, Withdraw or Top-Up CBU</h2>
+                        <div class="card-sub">Instant posting to your BayaniCoop member ledger</div>
+                    </div>
+                </div>
+                {msg !== "" ? <div class="alert alert-success" style="margin-bottom:12px;">{msg}</div> : null}
+                {err !== "" ? <div class="alert alert-danger" style="margin-bottom:12px;">{err}</div> : null}
+                <form class="form-grid" onSubmit={doSubmit}>
+                    <div class="field">
+                        <label>Operation</label>
+                        <select value={kind} onChange={(e) => { kind = e.target.value; }}>
+                            <option value="deposit">Deposit Funds</option>
+                            <option value="withdraw">Withdraw Funds</option>
+                            <option value="transfer_to_cbu">Transfer Regular Savings → CBU</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>Account</label>
+                        <select value={acct} onChange={(e) => { acct = e.target.value; }}>
+                            <option value="regularSavings">Regular Savings</option>
+                            <option value="shareCapital">Share Capital (CBU)</option>
+                            <option value="timeDeposit">Time Deposit</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>Amount (₱)</label>
+                        <input type="number" min="100" step="100" value={amount} onInput={(e) => { amount = e.target.value; }} required />
+                    </div>
+                    <div class="field">
+                        <label>Memo / Reference</label>
+                        <input type="text" value={note} onInput={(e) => { note = e.target.value; }} placeholder="e.g. Monthly payroll savings" />
+                    </div>
+                    <div class="field full">
+                        <button class="btn btn-primary" type="submit" disabled={busy}>{busy ? "Posting..." : "Post Transaction"}</button>
+                    </div>
+                </form>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">Current Account Balances</h2>
+                        <div class="card-sub">Updated immediately upon posting</div>
+                    </div>
+                </div>
+                <div class="grid grid-2" style="margin-bottom:14px;">
+                    <div class="stat-card"><span class="stat-label">Share Capital (CBU)</span><span class="stat-value">{data.member.shareCapitalFmt}</span></div>
+                    <div class="stat-card"><span class="stat-label">Regular Savings</span><span class="stat-value">{data.member.regularSavingsFmt}</span></div>
+                    <div class="stat-card"><span class="stat-label">Time Deposit</span><span class="stat-value">{data.member.timeDepositFmt}</span></div>
+                    <div class="stat-card"><span class="stat-label">Total Equity</span><span class="stat-value">{data.member.totalSavingsFmt}</span></div>
+                </div>
+            </div>
+        </div>
+    );
+}
+
+// @Route("/savings")
+LynNode Savings(LynVal *props) {
+    LynVal *m = coop_current_member();
+    if (!m) { Page_redirect("/login"); return lyn_empty(); }
+    if (strcmp(lyn_obj_get_str(m, "status", ""), "active") != 0) { Page_redirect("/pending"); return lyn_empty(); }
+    return (
+        <Shell title="Savings & CBU" subtitle="Manage Share Capital (CBU), Regular Savings & Time Deposits" activePath="/savings">
+            <SavingsManager />
+        </Shell>
+    );
+}

@@ -1,0 +1,17 @@
+// @Namespace("coop.pages")
+// @Use("coop.actions")
+// @Use("coop.components")
+// @NotFound
+LynNode NotFound(LynVal *props) {
+    Page_title("Not Found — BayaniCoop");
+    const char *curPath = Page_path();
+    return (
+        <div class="auth-page">
+            <div class="auth-card">
+                <h2>404 — Page Not Found</h2>
+                <p class="card-sub">No BayaniCoop page exists at <code>{curPath}</code>.</p>
+                <div style="margin-top:14px"><a class="btn btn-primary" href="/">← Return to Dashboard</a></div>
+            </div>
+        </div>
+    );
+}

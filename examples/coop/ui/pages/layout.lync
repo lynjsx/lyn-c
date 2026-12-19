@@ -1,0 +1,9 @@
+// @Namespace("coop.pages")
+// @Use("coop.actions")
+// @Use("coop.components")
+// @Layout
+LynNode Layout(LynVal *props, const char *children) {
+    Page_head("<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">");
+    Page_head("<link rel=\"stylesheet\" href=\"/style.css\">");
+    return <>{children}</>;
+}

@@ -1,0 +1,210 @@
+// @Namespace("coop.pages")
+// @Use("coop.actions")
+// @Use("coop.components")
+#include "coop.h"
+
+LynNode RoleSwitcher(LynVal *props) {
+    LynVal *busy = state(lyn_p(lyn_bool(false)));
+    fn pick(em) {
+        busy = true;
+        const r = await switch_demo_member(em);
+        navigate(r.redirect || "/", { reload: true });
+    }
+    return (
+        <div class="row-actions">
+            <button class="btn btn-sm" type="button" disabled={busy} onClick={() => pick("elena@coop.local")}>Elena (Board Chair)</button>
+            <button class="btn btn-sm" type="button" disabled={busy} onClick={() => pick("marco@coop.local")}>Marco (Loan Officer)</button>
+            <button class="btn btn-sm" type="button" disabled={busy} onClick={() => pick("carla@coop.local")}>Carla (Member)</button>
+            <button class="btn btn-sm" type="button" disabled={busy} onClick={() => pick("sofia@coop.local")}>Sofia (Store &amp; Petty Cash)</button>
+            <button class="btn btn-sm" type="button" disabled={busy} onClick={() => pick("david@coop.local")}>David (Treasurer)</button>
+            <button class="btn btn-sm" type="button" disabled={busy} onClick={() => pick("ramon@coop.local")}>Ramon (Director)</button>
+        </div>
+    );
+}
+
+LynNode DashboardCoMakerAlerts(LynVal *props) {
+    LynVal *initList = lyn_prop(props, "initial");
+    LynVal *list = state(initList ? initList : lyn_p(lyn_arr()));
+    LynVal *msg = state(lyn_p(lyn_str("")));
+
+    fn respond(reqId, dec) {
+        try {
+            await respond_comaker_rpc(Number(reqId), dec, "Responded from dashboard");
+            list = list.filter((x) => x.id !== reqId);
+            msg = dec === "accept" ? "Co-maker guarantee accepted." : "Co-maker request declined.";
+        } catch (err) {
+            msg = err.message || String(err);
+        }
+    }
+
+    return (
+        <div class="card">
+            <div class="card-header">
+                <div>
+                    <h2 class="card-title">Co-Maker Guarantee Requests</h2>
+                    <div class="card-sub">Members asking you to co-guarantee their loan application</div>
+                </div>
+                <a class="btn btn-sm" href="/loans">Open Loans Portal</a>
+            </div>
+            {msg !== "" ? <div class="alert alert-info" style="margin-bottom:12px;">{msg}</div> : null}
+            {list.length === 0 ? (
+                <div class="empty-state">No pending co-maker invitations right now.</div>
+            ) : (
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr><th>Loan #</th><th>Borrower</th><th class="num">Guaranteed Share</th><th>Action</th></tr>
+                        </thead>
+                        <tbody>
+                            {list.map((r) => (
+                                <tr key={r.id}>
+                                    <td class="mono">{r.loan_number}</td>
+                                    <td>{r.borrower_name}</td>
+                                    <td class="num">{r.guaranteedFmt}</td>
+                                    <td>
+                                        <div class="row-actions">
+                                            <button class="btn btn-primary btn-sm" onClick={() => respond(r.id, "accept")}>Accept</button>
+                                            <button class="btn btn-danger btn-sm" onClick={() => respond(r.id, "decline")}>Decline</button>
+                                        </div>
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+            )}
+        </div>
+    );
+}
+
+// @Route("/")
+LynNode Index(LynVal *props) {
+    LynVal *m = coop_current_member();
+    if (!m) { Page_redirect("/login"); return lyn_empty(); }
+    if (strcmp(lyn_obj_get_str(m, "status", ""), "active") != 0) { Page_redirect("/pending"); return lyn_empty(); }
+
+    LynVal *data = coop_dashboard_data(lyn_obj_get_int(m, "id", 1));
+    LynVal *member = lyn_obj_get(data, "member");
+    LynVal *pendingCM = lyn_obj_get(data, "pendingCoMakerList");
+
+    return (
+        <Shell title="Cooperative Dashboard" subtitle="Welcome back to BayaniCoop Multi-Purpose Cooperative" activePath="/">
+            <div class="grid grid-4">
+                <div class="stat-card">
+                    <span class="stat-label">Total Savings &amp; CBU</span>
+                    <span class="stat-value">{member.totalSavingsFmt}</span>
+                    <span class="stat-note">CBU {member.shareCapitalFmt} · Reg {member.regularSavingsFmt}</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Active Loan Balance</span>
+                    <span class="stat-value">{data.loanBalanceFmt}</span>
+                    <span class="stat-note">Net Member Equity: {data.netEquityFmt}</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Co-Maker Exposure</span>
+                    <span class="stat-value">{data.coMakerExposureFmt}</span>
+                    <span class="stat-note">{data.pendingCoMakerCount} pending invitation(s)</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Raffle &amp; Rewards</span>
+                    <span class="stat-value">{data.myTicketCount} Tickets</span>
+                    <span class="stat-note">{member.rewardPoints} Coop Mart points</span>
+                </div>
+            </div>
+
+            {is_dev() ? (
+                <div class="card">
+                    <div class="card-header">
+                        <div>
+                            <h2 class="card-title">Quick Role Switcher (Demo)</h2>
+                            <div class="card-sub">Switch perspectives across Member, Loan Officer, Store Clerk, Treasurer, and Board Chair</div>
+                        </div>
+                    </div>
+                    <RoleSwitcher />
+                </div>
+            ) : null}
+
+            <div class="grid grid-2">
+                <DashboardCoMakerAlerts initial={pendingCM} />
+
+                <div class="card">
+                    <div class="card-header">
+                        <div>
+                            <h2 class="card-title">Open Board Resolutions</h2>
+                            <div class="card-sub">Active cooperative governance items</div>
+                        </div>
+                        {is_allowed("coop.manage") ? <a class="btn btn-sm" href="/board">Board Portal</a> : null}
+                    </div>
+                    {data.openResolutions.length === 0 ? (
+                        <div class="empty-state">No open board resolutions.</div>
+                    ) : (
+                        <div class="table-wrap">
+                            <table>
+                                <thead><tr><th>Code</th><th>Title</th><th>Votes</th></tr></thead>
+                                <tbody>
+                                    {data.openResolutions.map((res) => (
+                                        <tr key={res.id}>
+                                            <td class="mono">{res.code}</td>
+                                            <td>{res.title}</td>
+                                            <td><span class="badge badge-info">{res.vote_count} cast</span></td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                </div>
+            </div>
+
+            <div class="grid grid-2">
+                <div class="card">
+                    <div class="card-header">
+                        <div>
+                            <h2 class="card-title">Recent Account Transactions</h2>
+                            <div class="card-sub">Latest movements in your cooperative ledger</div>
+                        </div>
+                        <a class="btn btn-sm" href="/balances">Full Balance View</a>
+                    </div>
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Ref</th><th>Account</th><th>Description</th><th class="num">Amount</th></tr></thead>
+                            <tbody>
+                                {data.recentTxns.map((t) => (
+                                    <tr>
+                                        <td class="mono">{t.reference}</td>
+                                        <td>{t.account_type}</td>
+                                        <td>{t.note}</td>
+                                        <td class="num">{t.amountFmt}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <div>
+                            <h2 class="card-title">Cooperative Activity Feed</h2>
+                            <div class="card-sub">Recent approvals, disbursements, and store orders</div>
+                        </div>
+                    </div>
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Actor</th><th>Action</th><th>Detail</th></tr></thead>
+                            <tbody>
+                                {data.recentAudit.map((a) => (
+                                    <tr>
+                                        <td><strong>{a.actor_name}</strong></td>
+                                        <td><span class="badge">{a.action}</span></td>
+                                        <td>{a.detail}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </Shell>
+    );
+}

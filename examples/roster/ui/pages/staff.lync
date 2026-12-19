@@ -1,0 +1,179 @@
+// @Namespace("roster.pages")
+// @Use("roster.actions")
+// @Use("roster.components")
+#include "roster.h"
+
+// @Route("/staff")
+LynNode Staff(LynVal *props) {
+    LynVal *user = roster_current_user();
+    if (!user) { Page_redirect("/login"); return lyn_empty(); }
+    const char *role = lyn_obj_get_str(user, "role", "staff");
+    bool isManager = is_allowed("staff.manage");
+
+    Page_title("Staff & Departments — ShiftGrid");
+    LynVal *dir = live("employees", roster_staff_directory(), "list_staff_directory", lyn_arr());
+    LynVal *toast = context("toast", lyn_p(lyn_str("")));
+    LynVal *deptFilter = state(lyn_p(lyn_str("ALL")));
+    LynVal *search = state(lyn_p(lyn_str("")));
+
+    LynVal *modalOpen = state(lyn_p(lyn_bool(false)));
+    LynVal *eId = state(lyn_p(lyn_int(0)));
+    LynVal *eName = state(lyn_p(lyn_str("")));
+    LynVal *eEmail = state(lyn_p(lyn_str("")));
+    LynVal *eDeptId = state(lyn_p(lyn_int(1)));
+    LynVal *eRole = state(lyn_p(lyn_str("staff")));
+    LynVal *eTitle = state(lyn_p(lyn_str("")));
+    LynVal *eRate = state(lyn_p(lyn_double(32.0)));
+    LynVal *eMax = state(lyn_p(lyn_int(40)));
+    LynVal *eSkills = state(lyn_p(lyn_str("")));
+    LynVal *eErr = state(lyn_p(lyn_str("")));
+    LynVal *eBusy = state(lyn_p(lyn_bool(false)));
+
+    fn openAdd() {
+        eId = 0; eName = ""; eEmail = ""; eDeptId = dir.departments[0] ? dir.departments[0].id : 1;
+        eRole = "staff"; eTitle = ""; eRate = 32.0; eMax = 40; eSkills = ""; eErr = "";
+        modalOpen = true;
+    }
+
+    fn openEdit(emp) {
+        eId = emp.id; eName = emp.name; eEmail = emp.email; eDeptId = emp.department_id;
+        eRole = emp.role; eTitle = emp.title; eRate = emp.hourly_rate; eMax = emp.max_hours_week;
+        eSkills = emp.skills || ""; eErr = ""; modalOpen = true;
+    }
+
+    fn submitEmp(e) {
+        e.preventDefault(); eBusy = true; eErr = "";
+        try {
+            await save_employee(Number(eId), eName, eEmail, Number(eDeptId), eRole, eTitle, Number(eRate), Number(eMax), eSkills);
+            dir = await list_staff_directory();
+            toast = eId > 0 ? ("Updated " + eName + ".") : ("Added " + eName + " to roster.");
+            modalOpen = false;
+        } catch (err) { eErr = err.message || String(err); }
+        eBusy = false;
+    }
+
+    fn toggleEmp(id) {
+        try {
+            const act = await toggle_employee_active(Number(id));
+            dir = await list_staff_directory();
+            toast = act ? "Employee reactivated." : "Employee deactivated.";
+        } catch (err) { toast = err.message || String(err); }
+    }
+
+    return (
+        <div class="page">
+            <header class="page-head">
+                <div>
+                    <h1>Staff &amp; Departments</h1>
+                    <p class="muted">Utilization for week of {dir.weekLabel} · Skills, pay rates &amp; weekly hour caps</p>
+                </div>
+                {isManager ? <button type="button" class="btn btn-primary" onClick={openAdd}>+ Add Employee</button> : null}
+            </header>
+
+            <section class="dept-cards">
+                {dir.departments.map((d) => (
+                    <button
+                        key={d.id}
+                        type="button"
+                        class={deptFilter === d.code ? "dept-card active" : "dept-card"}
+                        onClick={() => { deptFilter = deptFilter === d.code ? "ALL" : d.code; }}
+                    >
+                        <div class="row-between">
+                            <strong><span class="dot" style={"background:" + d.color}></span>{d.name}</strong>
+                            <span class="pill pill-subtle">{d.code}</span>
+                        </div>
+                        <div class="small muted">Min {d.min_daily_staff}/day · Budget ${d.weekly_budget}/wk</div>
+                    </button>
+                ))}
+            </section>
+
+            <div class="toolbar">
+                <input type="search" class="search-input" placeholder="Search staff by name, title, or skill (e.g. ACLS)..." value={search} onInput={(e) => { search = e.target.value; }} />
+                {deptFilter !== "ALL" ? (
+                    <button type="button" class="btn btn-sm btn-ghost" onClick={() => { deptFilter = "ALL"; }}>Clear {deptFilter} Filter</button>
+                ) : null}
+            </div>
+
+            <div class="staff-grid">
+                {dir.employees.filter((emp) => (deptFilter === "ALL" || emp.dept_code === deptFilter) && (search.trim() === "" || (emp.name + " " + emp.title + " " + emp.skills).toLowerCase().includes(search.trim().toLowerCase()))).map((emp) => (
+                    <article key={emp.id} class={emp.active ? "staff-card" : "staff-card inactive"}>
+                        <div class="row-between">
+                            <div class="row-gap">
+                                <div class="avatar" style={"background:" + emp.dept_color}>{emp.initials}</div>
+                                <div>
+                                    <strong>{emp.name}</strong>
+                                    <div class="small muted">{emp.title} · {emp.dept_code}</div>
+                                </div>
+                            </div>
+                            <span class={emp.active ? "pill pill-ok" : "pill pill-subtle"}>{emp.active ? emp.role.toUpperCase() : "INACTIVE"}</span>
+                        </div>
+
+                        <div class="staff-stats">
+                            <div><span class="muted">Rate</span><strong>{emp.rateFormatted}/h</strong></div>
+                            <div><span class="muted">Cap</span><strong>{emp.max_hours_week}h/wk</strong></div>
+                            <div><span class="muted">Scheduled</span><strong>{emp.week_hours}h ({emp.util_pct}%)</strong></div>
+                        </div>
+
+                        <div class="progress-track">
+                            <div class={emp.util_pct > 100 ? "progress-fill fill-danger" : "progress-fill"} style={"width:" + emp.bar_pct + "%"}></div>
+                        </div>
+
+                        <div class="skill-row">
+                            {emp.skill_list.map((sk) => <span key={sk} class="pill pill-subtle">{sk}</span>)}
+                        </div>
+
+                        {isManager ? (
+                            <div class="row-between" style="margin-top:10px">
+                                <button type="button" class="btn btn-sm btn-ghost" onClick={() => openEdit(emp)}>Edit Profile</button>
+                                <button type="button" class="btn btn-sm btn-ghost" onClick={() => toggleEmp(emp.id)}>
+                                    {emp.active ? "Deactivate" : "Reactivate"}
+                                </button>
+                            </div>
+                        ) : null}
+                    </article>
+                ))}
+            </div>
+
+            {modalOpen ? (
+                <div class="modal-backdrop" style="z-index:2100" onClick={() => { modalOpen = false; }}>
+                    <div class="modal-card" role="dialog" aria-modal="true" onClick={(e) => { e.stopPropagation(); }}>
+                        <div class="modal-head">
+                            <h2>{eId > 0 ? "Edit Employee" : "Add Employee"}</h2>
+                            <button type="button" class="btn btn-sm btn-ghost" onClick={() => { modalOpen = false; }}>×</button>
+                        </div>
+                        <form onSubmit={submitEmp} class="stack">
+                            <div class="form-grid">
+                                <label class="field"><span>Full Name</span><input type="text" value={eName} onInput={(e) => { eName = e.target.value; }} required /></label>
+                                <label class="field"><span>Work Email</span><input type="email" value={eEmail} onInput={(e) => { eEmail = e.target.value; }} required /></label>
+                                <label class="field">
+                                    <span>Department</span>
+                                    <select value={String(eDeptId)} onChange={(e) => { eDeptId = Number(e.target.value); }}>
+                                        {dir.departments.map((d) => <option key={d.id} value={String(d.id)}>{d.name}</option>)}
+                                    </select>
+                                </label>
+                                <label class="field">
+                                    <span>Role</span>
+                                    <select value={eRole} onChange={(e) => { eRole = e.target.value; }}>
+                                        <option value="staff">Staff</option>
+                                        <option value="lead">Lead</option>
+                                        <option value="manager">Manager</option>
+                                    </select>
+                                </label>
+                                <label class="field"><span>Job Title</span><input type="text" value={eTitle} onInput={(e) => { eTitle = e.target.value; }} required /></label>
+                                <label class="field"><span>Hourly Rate (USD)</span><input type="number" step="0.5" min="10" value={String(eRate)} onInput={(e) => { eRate = Number(e.target.value); }} required /></label>
+                                <label class="field"><span>Max Hours / Week</span><input type="number" min="8" max="72" value={String(eMax)} onInput={(e) => { eMax = Number(e.target.value); }} required /></label>
+                                <label class="field"><span>Skills (CSV)</span><input type="text" value={eSkills} onInput={(e) => { eSkills = e.target.value; }} placeholder="ACLS,Triage" /></label>
+                            </div>
+                            {eErr !== "" ? <div class="alert alert-danger">{eErr}</div> : null}
+                            <div class="modal-foot">
+                                <button type="button" class="btn btn-ghost" onClick={() => { modalOpen = false; }}>Cancel</button>
+                                <button type="submit" class="btn btn-primary" disabled={eBusy}>{eBusy ? "Saving..." : "Save Employee"}</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            ) : null}
+            <ShiftCheck />
+        </div>
+    );
+}

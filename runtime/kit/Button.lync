@@ -1,0 +1,8 @@
+// @Namespace("app.components")
+#include "lyn.h"
+
+// A link that looks like a button: <Button label="New order" href="/orders/new" variant="primary" />
+LynNode Button(LynVal *props) {
+    const char *variant = lyn_prop_str(props, "variant", "primary");
+    return <a class={"btn btn-" + variant} href={props.href ?? "/"}>{props.label ?? "Open"}</a>;
+}

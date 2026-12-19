@@ -1,0 +1,8 @@
+// @Namespace("app.pages")
+#include "lyn.h"
+
+// What every page has around it
+LynNode Layout(LynVal *props, const char *children) {
+    Page_stylesheet("/style.css");
+    return <main>{children}</main>;
+}

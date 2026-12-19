@@ -1,0 +1,30 @@
+// @Namespace("kanban.components")
+
+// What the planning rules say about a task of this size
+// @Public
+LynVal *check_task_size(int64_t points) {
+    return lyn_str(points >= 8 ? "Split this task" : "Fits in one sprint");
+}
+
+// Asks the server with check_task_size and shows the answer: the if follows the state in the browser
+LynNode SizeCheck(void) {
+    LynVal *count = state(1);
+    LynVal *answer = state("");
+
+    if (answer != "") {
+        return (
+            <div class="card" style="display:block;margin-top:16px;padding:16px">
+                <strong>{answer}</strong>
+                {" "}<button type="button" class="btn btn-sm" onClick={() => { answer = ""; }}>Change</button>
+            </div>
+        );
+    }
+    return (
+        <div class="card" style="display:block;margin-top:16px;padding:16px">
+            <strong>Task size:</strong> {count} points
+            {" "}<button type="button" class="btn btn-sm" disabled={count <= 1} onClick={() => { count = count - 1; }}>Less</button>
+            {" "}<button type="button" class="btn btn-sm" onClick={() => { count = count + 1; }}>More</button>
+            {" "}<button type="button" class="btn btn-sm btn-primary" onClick={() => { answer = await check_task_size(count); }}>Check the size</button>
+        </div>
+    );
+}

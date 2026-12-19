@@ -1,0 +1,23 @@
+// @Namespace("shop.pages")
+// @Layout
+LynNode Layout(LynVal *props, const char *children) {
+    if (!lyn_prop_str(props, "title", "")[0]) Page_title("Tea shop");
+    Page_head("<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">");
+    Page_head("<link rel=\"stylesheet\" href=\"/site.css\">");
+    LynVal *dark = state(lyn_bool(false));
+    LynVal *cart = context("cart", lyn_obj());
+
+    return (
+        <div class={dark ? "site dark" : "site"}>
+            <nav>
+                <a href="/">Home</a>
+                <a href="/products">Products</a>
+                <a href="/about">About</a>
+                <span class="spacer"></span>
+                <span class="cart">Cart: {Object.values(cart).reduce((a, b) => a + b, 0)}</span>
+                <button type="button" onClick={() => { dark = !dark; }}>{dark ? "Light" : "Dark"}</button>
+            </nav>
+            <main>{children}</main>
+        </div>
+    );
+}

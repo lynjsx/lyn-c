@@ -1,0 +1,97 @@
+# Lyn C (.lync)
+
+> C11 with JSX in one file, compiled to machine code on the server and, for state and events, to JavaScript in the browser.
+
+Check every change with `lync check <dir>`: it reports unknown names, components, annotations and permissions, with the line.
+
+## A component and a server function
+
+```c
+LynNode Tickets(void) {
+    int price = 25;
+    LynVal *quantity = state(2);
+    LynVal *answer = state("");
+    return (
+        <section>
+            <button disabled={quantity === 0} onClick={() => { quantity = quantity - 1; }}>-</button>
+            {" "}{quantity}{" "}
+            <button onClick={() => { quantity = quantity + 1; }}>+</button>
+            <p>Total: ${quantity * price}</p>
+            <button onClick={async () => { try { answer = await order_tickets(quantity); } catch (e) { answer = e.message; } }}>Order</button>
+            <p>{answer}</p>
+        </section>
+    );
+}
+
+// @Public
+LynVal *order_tickets(int quantity) {
+    if (quantity < 1 || quantity > 20) { lyn_throw(400, "Order between 1 and 20 tickets"); return NULL; }
+    db_exec("INSERT INTO orders (quantity) VALUES (?)", lyn_arr1(lyn_int(quantity)));
+    return lyn_str(lyn_fmt("Ordered: %d", quantity));
+}
+```
+
+Before `return` stands C. In { } in markup and in handlers stands JavaScript. A `LynVal *` made with state(), context() or live()
+changes in handlers only, with `=`; give lists and objects a new one: `items = [...items, x]`.
+`if (...) return <a/>;`, sums, strcmp, lyn_as_int and lyn_fmt on state follow it in the browser; loops, switch and other C
+functions can't. Events: onClick, onInput, onChange, onSubmit, onKeyDown; `class`, not className.
+
+## Files
+
+ui/pages/index.lync is /, ui/pages/about.lync is /about, ui/pages/layout.lync goes around pages
+(`LynNode Layout(LynVal *props, const char *children)`, {children}), ui/pages/notfound.lync is the 404 page. Other .lync files in
+ui/ hold components and functions. bootstrap.c, src/**/*.c and *.h are ordinary C: `void lyn_app_bootstrap(LynApp *app)` runs at
+the start. Settings: lyn.json (name, database, port, navigation, auth.table, sessionCookie, cc) and .env.
+
+## Annotations: in a // comment of their own, above the function
+
+- File, at its top: @Namespace("shop.pages") @Use("shop.components.Tickets")
+- Pages: @Route("/products/{sku}") @Layout @NoLayout @NotFound
+- Guards: @Public @Auth @Auth("admin") @Permission("loans.approve") @RateLimit(10, 60). A function that a handler calls needs
+  @Public, @Auth or @Permission.
+- Functions: @Rpc("name") @Endpoint("GET", "/api/x") @Init @Job("type") @Scheduled("30 8 * * 1-5") @Service("name")
+  @Admin(title="Members", type="table", group="People"); types: table stats detail chart log json form action import
+
+A permission must be given to a role: lyn_perms_grant_role(app->perms, "staff", "loans.approve") in an @Init function.
+
+## Types
+
+Server functions take and return int, int64_t, double, bool, const char *, LynVal *, or nothing. Endpoints take nothing: use
+req_param, req_query, req_body. A job takes (const LynVal *payload, int64_t job_id, const char *lease), or fewer.
+
+## Calls
+
+Nobody frees what these give: it goes with the request.
+
+- Page_title(text) Page_stylesheet(href) Page_head(html) Page_path() Page_redirect(path) Page_notFound() Page_status(n)
+  Page_raw(status, type, data, len) Page_csv(filename, rows) lyn_empty()
+- state(first) context(name, first) live(channel, first[, "loader"])
+- lyn_prop(props, name) lyn_prop_str(props, name, fallback) lyn_prop_int lyn_prop_bool
+  context_get_val(name, fallback) context_set_val(name, value)
+- req_param(name) req_query(name) req_header(name) req_method() req_path() req_body() req_files(): "" when not there
+- lyn_throw(status, message): write return after it. is_dev()
+- db_query(sql, values) db_query_one(sql, values) (NULL: no row) db_exec(sql, values) (rows changed, -1: failed) db_last_id()
+  db_begin() db_commit() db_rollback(); values: NULL or lyn_arr1(v) lyn_arr2 lyn_arr3 lyn_arr4 lyn_arr5 lyn_arr6 lyn_arr7 lyn_arr8
+- auth_user() auth_login(row) auth_logout() auth_hash(password) auth_verify(password, hash) auth_end_sessions(id) is_allowed(perm)
+  session_get(name) session_set(name, v) session_del(name) csrf_token()
+- live_allow(channel, "public"|"auth"|"role:x"|"owner") live_emit(channel, v)
+- queue_push(type, payload, priority, owner) queue_progress(id, lease, percent, text) queue_get(id)
+- cache_get(key) cache_set(key, v, seconds) cache_del(key) mail_send(to, subject, text)
+- storage_put(path, data, len) storage_get(path, &len) storage_del(path) storage_url(path, seconds)
+- date_today() date_add(date, days) lyn_fmt(format, ...) lyn_fmt_money_sym(amount, "$") lyn_fmt_php(amount)
+- lyn_null() lyn_bool(b) lyn_int(n) lyn_double(d) lyn_str(s) lyn_arr() lyn_obj() lyn_json(text) lyn_clone(v)
+- lyn_arr_push(list, v) lyn_arr_get(list, i) lyn_arr_len(list)
+- lyn_obj_set(o, name, v) lyn_obj_set_str lyn_obj_set_int lyn_obj_set_double lyn_obj_set_bool
+- lyn_obj_get(o, name) lyn_obj_get_str(o, name, fallback) lyn_obj_get_int lyn_obj_get_double lyn_obj_get_bool
+- lyn_as_str(v, fallback) lyn_as_int lyn_as_double lyn_as_bool
+- lyn_validate(values, rules): {valid, errors}; rules "required|min:3|max:40|email|url|numeric|integer|in:a,b"
+- lyn_keep(v): a copy that stays, for a static variable. lyn_p(v) lyn_pstr(text): frees it with the request. lyn_cur_rc()->app
+
+In markup: fmtMoney(n, "$"), Math.*, Number(), String(), Object.keys/values/entries, JSON.stringify, encodeURIComponent and the
+usual methods of text and lists. In handlers also everything the browser has, navigate("/path") and Page.path().
+
+## Commands
+
+lync new|serve|check|list|compile|migrate|queue:work|queue:stats|schedule:list|ui:list|ui:add|clear|lsp
+
+More: docs/README.md

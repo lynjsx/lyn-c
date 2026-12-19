@@ -1,0 +1,13 @@
+# Changes for existing apps
+
+0.1.0 is the first release. For apps written with the code before it:
+
+- **Guards:** every function that a handler calls says who may: `@Public`, `@Auth` or `@Permission`. `@Server` is gone, and
+  misspelled or misplaced annotations are errors.
+- **Calls from the browser:** only functions that a handler calls can be called. Their names have the namespace in front.
+- **`check` finds more:** unknown names, components and permissions, and names that are there twice, stop the app from starting.
+- **Signing in** goes through `auth_login` and `auth_logout`. Set `auth.table` in `lyn.json` so that changed accounts count at
+  once. Everybody signs in once more.
+- **Production** needs an `APP_KEY` of 32 characters or more.
+- **Admin Console:** `ability=` in `@Admin` is gone; write `@Permission` above the function.
+- **The start function** in `bootstrap.c` is called `lyn_app_bootstrap`, or any name with `@Init` in a `.lync` file.

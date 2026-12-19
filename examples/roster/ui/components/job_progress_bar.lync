@@ -1,0 +1,36 @@
+// @Namespace("roster.components")
+// @Use("roster.actions")
+#include "roster.h"
+
+LynNode JobProgressBar(LynVal *props) {
+    int64_t jobId = lyn_prop_int(props, "jobId", 0);
+    const char *label = lyn_prop_str(props, "label", "Background Job");
+    const char *chan = lyn_fmt("job:%lld", (long long)jobId);
+    LynVal *initJob = roster_get_job(jobId);
+    if (!initJob) {
+        LynVal *fb = lyn_obj();
+        lyn_obj_set_str(fb, "status", "queued");
+        lyn_obj_set_int(fb, "progress", 0);
+        lyn_obj_set_str(fb, "message", "Waiting for worker...");
+        initJob = lyn_p(fb);
+    }
+    LynVal *job = live(chan, initJob, "get_roster_job", lyn_arr1(lyn_int(jobId)));
+
+    return (
+        <div class="job-card">
+            <div class="job-head">
+                <strong>{label} · #{jobId}</strong>
+                <span class={"pill pill-" + (job.status || "queued")}>{(job.status || "queued").toUpperCase()} · {job.progress || 0}%</span>
+            </div>
+            <div class="progress-track">
+                <div class="progress-fill" style={"width:" + (job.progress || 0) + "%"}></div>
+            </div>
+            <p class="job-msg">{job.message || "Waiting for worker..."}</p>
+            {job.result && job.result.summary ? <div class="alert alert-ok">{job.result.summary}</div> : null}
+            {job.error ? <div class="alert alert-danger">{job.error}</div> : null}
+            {job.result && job.result.downloadUrl && job.status === "completed" ? (
+                <div><a href={job.result.downloadUrl} class="btn btn-primary btn-sm" data-reload>⤓ Download Payroll CSV</a></div>
+            ) : null}
+        </div>
+    );
+}

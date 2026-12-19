@@ -1,0 +1,17 @@
+// @Namespace("kanban.pages")
+// @Use("kanban.actions")
+// @Use("kanban.components")
+// @NotFound
+LynNode NotFound(LynVal *props) {
+    Page_title("Not Found — SprintFlow");
+    const char *curPath = Page_path();
+    return (
+        <div class="page">
+            <div class="panel">
+                <h1>404 — Page Not Found</h1>
+                <p class="muted">No route matches <code>{curPath}</code>.</p>
+                <div><a href="/" class="btn btn-primary">← Back to Kanban Board</a></div>
+            </div>
+        </div>
+    );
+}

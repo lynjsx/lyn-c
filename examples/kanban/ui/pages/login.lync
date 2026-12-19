@@ -1,0 +1,69 @@
+// @Namespace("kanban.pages")
+// @Use("kanban.actions")
+// @Use("kanban.components")
+#include "kanban.h"
+
+// @Route("/login")
+LynNode Login(LynVal *props) {
+    Page_title("Sign In — SprintFlow");
+    LynVal *accounts = is_dev() ? kanban_demo_users() : lyn_p(lyn_arr());
+    LynVal *email = state(lyn_p(lyn_str("maya@sprintflow.io")));
+    LynVal *password = state(lyn_p(lyn_str("demo1234")));
+    LynVal *error = state(lyn_p(lyn_str("")));
+    LynVal *busy = state(lyn_p(lyn_bool(false)));
+
+    fn doSubmit(e) {
+        e.preventDefault();
+        busy = true;
+        error = "";
+        try {
+            await sign_in_user(email, password);
+            navigate("/", { reload: true });
+        } catch (err) {
+            error = err.message || String(err);
+        }
+        busy = false;
+    }
+
+    fn pickDemo(uid) {
+        await switch_user(uid);
+        navigate("/", { reload: true });
+    }
+
+    return (
+        <div class="login-card">
+            <div class="brand" style="margin-bottom: 18px">
+                <span class="brand-mark">SF</span>
+                <div>
+                    <div class="brand-name">SprintFlow</div>
+                    <div class="brand-sub">Lyn-C Drag-and-Drop Kanban</div>
+                </div>
+            </div>
+
+            <form class="stack" onSubmit={doSubmit}>
+                <label class="field">
+                    <span>Email</span>
+                    <input type="email" value={email} onInput={(e) => { email = e.target.value; }} required />
+                </label>
+                <label class="field">
+                    <span>Password (demo1234)</span>
+                    <input type="password" value={password} onInput={(e) => { password = e.target.value; }} required />
+                </label>
+                {error !== "" ? <div class="alert alert-danger">{error}</div> : null}
+                <button type="submit" class="btn btn-primary btn-block" disabled={busy}>
+                    {busy ? "Signing in..." : "Sign In"}
+                </button>
+            </form>
+
+            {accounts.length > 0 ? <div class="divider">Or instant demo persona</div> : null}
+            <div class="demo-grid">
+                {accounts.map((u) => (
+                    <button key={u.id} type="button" class="demo-btn" onClick={() => pickDemo(u.id)}>
+                        <strong>{u.name}</strong>
+                        <span class="small muted">{u.role.toUpperCase()} · {u.title}</span>
+                    </button>
+                ))}
+            </div>
+        </div>
+    );
+}

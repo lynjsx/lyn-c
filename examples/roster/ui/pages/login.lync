@@ -1,0 +1,68 @@
+// @Namespace("roster.pages")
+// @Use("roster.actions")
+// @Use("roster.components")
+#include "roster.h"
+
+// @Route("/login")
+LynNode Login(LynVal *props) {
+    Page_title("Sign In — ShiftGrid");
+    LynVal *accounts = is_dev() ? roster_demo_accounts() : lyn_p(lyn_arr());
+    LynVal *email = state(lyn_p(lyn_str("elena@shiftgrid.io")));
+    LynVal *password = state(lyn_p(lyn_str("demo1234")));
+    LynVal *error = state(lyn_p(lyn_str("")));
+    LynVal *busy = state(lyn_p(lyn_bool(false)));
+
+    fn doSubmit(e) {
+        e.preventDefault();
+        busy = true; error = "";
+        try {
+            await sign_in_employee(email, password);
+            navigate("/", { reload: true });
+        } catch (err) {
+            error = err.message || String(err);
+        }
+        busy = false;
+    }
+
+    fn pickDemo(id) {
+        await switch_persona(id);
+        navigate("/", { reload: true });
+    }
+
+    return (
+        <div class="page" style="max-width:460px;margin:40px auto">
+            <div class="panel stack">
+                <div class="brand">
+                    <span class="brand-mark">SG</span>
+                    <div>
+                        <div class="brand-name">ShiftGrid</div>
+                        <div class="brand-sub">Lyn-C Workforce Shift Roster</div>
+                    </div>
+                </div>
+                <form class="stack" onSubmit={doSubmit}>
+                    <label class="field">
+                        <span>Work Email</span>
+                        <input type="email" value={email} onInput={(e) => { email = e.target.value; }} required />
+                    </label>
+                    <label class="field">
+                        <span>Password (demo1234)</span>
+                        <input type="password" value={password} onInput={(e) => { password = e.target.value; }} required />
+                    </label>
+                    {error !== "" ? <div class="alert alert-danger">{error}</div> : null}
+                    <button type="submit" class="btn btn-primary btn-block" disabled={busy}>
+                        {busy ? "Signing in..." : "Sign In"}
+                    </button>
+                </form>
+                {accounts.length > 0 ? <div class="small muted" style="text-align:center">Or pick a demo persona</div> : null}
+                <div class="form-grid">
+                    {accounts.slice(0, 6).map((u) => (
+                        <button key={u.id} type="button" class="persona-opt" onClick={() => pickDemo(u.id)}>
+                            <span>{u.name}</span>
+                            <span class="pill pill-subtle">{u.role}</span>
+                        </button>
+                    ))}
+                </div>
+            </div>
+        </div>
+    );
+}

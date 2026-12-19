@@ -1,0 +1,168 @@
+// @Namespace("kanban.pages")
+// @Use("kanban.actions")
+// @Use("kanban.components")
+#include "kanban.h"
+
+// @Layout
+LynNode Layout(LynVal *props, const char *children) {
+    LynVal *user = kanban_current_user();
+    LynVal *accounts = is_dev() ? kanban_demo_users() : lyn_p(lyn_arr());
+    LynVal *projects = live("projects", kanban_list_projects(), "list_projects", lyn_arr());
+    LynVal *theme = context("theme", lyn_p(lyn_str("light")));
+    LynVal *toast = context("toast", lyn_p(lyn_str("")));
+    LynVal *switcherOpen = state(lyn_p(lyn_bool(false)));
+
+    if (!lyn_prop_str(props, "title", "")[0]) {
+        Page_title("SprintFlow — Zero-JS Lyn Kanban & Project Management");
+    }
+    Page_head("<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">");
+    Page_head("<link rel=\"stylesheet\" href=\"/style.css\">");
+
+    const char *curPath = Page_path();
+    bool isLogin = strcmp(curPath, "/login") == 0;
+    const char *userInitials = user ? lyn_fmt("%c%c", toupper((unsigned char)lyn_obj_get_str(user, "name", "?")[0]), toupper((unsigned char)(lyn_obj_get_str(user, "name", " ?")[1] ? lyn_obj_get_str(user, "name", " ?")[1] : ' '))) : "?";
+    const char *userRoleUpper = user ? lyn_obj_get_str(user, "role", "member") : "";
+
+    fn toggleTheme() {
+        theme = (theme === "dark") ? "light" : "dark";
+        if (theme === "dark") {
+            document.documentElement.style.setProperty("--bg", "#0b1120");
+            document.documentElement.style.setProperty("--surface", "#111827");
+            document.documentElement.style.setProperty("--surface-2", "#1e293b");
+            document.documentElement.style.setProperty("--surface-3", "#243247");
+            document.documentElement.style.setProperty("--border", "#26344d");
+            document.documentElement.style.setProperty("--text", "#f1f5f9");
+            document.documentElement.style.setProperty("--muted", "#94a3b8");
+            document.documentElement.style.setProperty("--accent", "#818cf8");
+            document.documentElement.style.setProperty("--accent-soft", "rgba(129,140,248,.16)");
+        } else {
+            document.documentElement.removeAttribute("style");
+        }
+    }
+
+    fn doSignOut() {
+        await sign_out_user();
+        navigate("/login", { reload: true });
+    }
+
+    fn doSwitchUser(uid) {
+        await switch_user(uid);
+        switcherOpen = false;
+        navigate(Page.path(), { reload: true });
+    }
+
+    return (
+        <div class={isLogin ? "app-shell auth-shell" : "app-shell"}>
+            {!isLogin ? (
+                <aside class="sidebar">
+                    <div class="brand">
+                        <span class="brand-mark">SF</span>
+                        <div>
+                            <div class="brand-name">SprintFlow</div>
+                            <div class="brand-sub">Lyn-C Kanban</div>
+                        </div>
+                    </div>
+
+                    <div class="nav-section">Workspace</div>
+                    <nav class="nav-list">
+                        <a href="/" class={curPath === "/" ? "nav-item active" : "nav-item"}>
+                            <span class="nav-ic">◫</span>
+                            <span>Kanban Board</span>
+                        </a>
+                        <a href="/sprints" class={curPath === "/sprints" ? "nav-item active" : "nav-item"}>
+                            <span class="nav-ic">⟳</span>
+                            <span>Sprints &amp; Backlog</span>
+                        </a>
+                        <a href="/team" class={curPath === "/team" ? "nav-item active" : "nav-item"}>
+                            <span class="nav-ic">◎</span>
+                            <span>Team &amp; Digest</span>
+                        </a>
+                        <a href="/insights" class={curPath === "/insights" ? "nav-item active" : "nav-item"}>
+                            <span class="nav-ic">◩</span>
+                            <span>Insights &amp; Cron</span>
+                        </a>
+                    </nav>
+
+                    <div class="nav-section">Projects</div>
+                    <div class="proj-list">
+                        {projects.map((pr) => (
+                            <a key={pr.id} href={"/?project=" + encodeURIComponent(pr.code)} class="proj-item">
+                                <span class="dot" style={"background:" + pr.color}></span>
+                                <span class="proj-name">{pr.name}</span>
+                                <span class="proj-badge">{pr.open_count}</span>
+                            </a>
+                        ))}
+                    </div>
+
+                    <div class="sidebar-spacer"></div>
+
+                    <div class="sidebar-tools">
+                        <button type="button" class="btn btn-ghost btn-block" onClick={toggleTheme}>
+                            {theme === "dark" ? "☀ Light Theme" : "☾ Dark Theme"}
+                        </button>
+                        <a href="/_lyn/studio" class="btn btn-ghost btn-block" data-reload>
+                            ⚙ Lyn Studio
+                        </a>
+                        <a href="/_lyn/admin" class="btn btn-ghost btn-block" data-reload>
+                            🛡 Admin Console
+                        </a>
+                    </div>
+
+                    <div class="persona-box">
+                        {user ? (
+                            <div>
+                                <div class="persona-row">
+                                    <div class="avatar" style={"background:" + user.avatar_color}>
+                                        {userInitials}
+                                    </div>
+                                    <div class="persona-meta">
+                                        <div class="persona-name">{user.name}</div>
+                                        <div class="persona-role">{userRoleUpper} · {user.title}</div>
+                                    </div>
+                                </div>
+                                <div class="persona-actions">
+                                    {is_dev() ? (
+                                        <button type="button" class="btn btn-sm btn-ghost" onClick={() => { switcherOpen = !switcherOpen; }}>
+                                            {switcherOpen ? "Hide" : "Switch Role"}
+                                        </button>
+                                    ) : null}
+                                    <button type="button" class="btn btn-sm btn-ghost" onClick={doSignOut}>
+                                        Sign Out
+                                    </button>
+                                </div>
+                                {switcherOpen ? (
+                                    <div class="persona-list">
+                                        {accounts.map((acc) => (
+                                            <button
+                                                key={acc.id}
+                                                type="button"
+                                                class={acc.id === user.id ? "persona-opt current" : "persona-opt"}
+                                                onClick={() => doSwitchUser(acc.id)}
+                                            >
+                                                <span>{acc.name}</span>
+                                                <span class="pill pill-subtle">{acc.role}</span>
+                                            </button>
+                                        ))}
+                                    </div>
+                                ) : null}
+                            </div>
+                        ) : (
+                            <a href="/login" class="btn btn-primary btn-block">Sign In</a>
+                        )}
+                    </div>
+                </aside>
+            ) : null}
+
+            <main class={isLogin ? "main-area auth-main" : "main-area"}>
+                {children}
+            </main>
+
+            {toast !== "" ? (
+                <div class="toast" style="z-index: 3000">
+                    <span>{toast}</span>
+                    <button type="button" class="toast-close" onClick={() => { toast = ""; }}>×</button>
+                </div>
+            ) : null}
+        </div>
+    );
+}

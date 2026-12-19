@@ -1,0 +1,36 @@
+// @Namespace("shop.products")
+#include "catalog.h"
+
+// @Route("/products/{sku}")
+LynNode ProductPage(LynVal *props) {
+    const char *sku = req_param("sku");
+    if (strcmp(sku, "tea") == 0) {
+        Page_redirect("/products/green-tea");
+        return lyn_empty();
+    }
+    LynVal *product = site_catalog_find(sku);
+    if (!product) {
+        Page_notFound();
+        return lyn_empty();
+    }
+    Page_title(lyn_obj_get_str(product, "name", "Product"));
+
+    LynVal *qty = state(lyn_int(1));
+    LynVal *cart = context("cart", lyn_obj());
+
+    return (
+        <article>
+            <h1>{product.name}</h1>
+            <p>{product.about}</p>
+            <p>
+                <button type="button" onClick={() => { qty = Math.max(1, qty - 1); }}>-</button>
+                {" "}{qty}{" "}
+                <button type="button" onClick={() => { qty = qty + 1; }}>+</button>
+                {" "}{product.priceFormatted} each{" "}
+                <button type="button" class="add" onClick={() => { cart[sku] = (cart[sku] || 0) + qty; }}>Add to cart</button>
+            </p>
+            <p class="in-cart">{(cart[sku] || 0) > 0 ? (cart[sku] + " in your cart") : ""}</p>
+            <p><a href="/products">Back to products</a></p>
+        </article>
+    );
+}

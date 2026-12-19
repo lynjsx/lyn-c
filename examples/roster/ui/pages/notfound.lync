@@ -1,0 +1,17 @@
+// @Namespace("roster.pages")
+// @Use("roster.actions")
+// @Use("roster.components")
+// @NotFound
+LynNode NotFound(LynVal *props) {
+    Page_title("Not Found — ShiftGrid");
+    const char *curPath = Page_path();
+    return (
+        <div class="page">
+            <div class="panel">
+                <h1>404 — Page Not Found</h1>
+                <p class="muted">No roster route matches <code>{curPath}</code>.</p>
+                <div style="margin-top:12px"><a href="/" class="btn btn-primary">← Back to Weekly Roster</a></div>
+            </div>
+        </div>
+    );
+}

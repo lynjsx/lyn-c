@@ -1,0 +1,56 @@
+// @Namespace("coop.pages")
+// @Use("coop.actions")
+// @Use("coop.components")
+#include "coop.h"
+
+// @Route("/signup")
+LynNode Signup(LynVal *props) {
+    Page_title("New Member Signup — BayaniCoop");
+    LynVal *name = state(lyn_p(lyn_str("")));
+    LynVal *email = state(lyn_p(lyn_str("")));
+    LynVal *phone = state(lyn_p(lyn_str("")));
+    LynVal *dept = state(lyn_p(lyn_str("")));
+    LynVal *addr = state(lyn_p(lyn_str("")));
+    LynVal *pledge = state(lyn_p(lyn_str("5000")));
+    LynVal *pw = state(lyn_p(lyn_str("")));
+    LynVal *error = state(lyn_p(lyn_str("")));
+    LynVal *busy = state(lyn_p(lyn_bool(false)));
+
+    fn doSignup(e) {
+        e.preventDefault();
+        busy = true; error = "";
+        try {
+            const res = await sign_up_member(name, email, phone, dept, addr, Number(pledge), pw);
+            navigate(res.redirect || "/pending", { reload: true });
+        } catch (err) {
+            error = err.message || String(err);
+            busy = false;
+        }
+    }
+
+    return (
+        <div class="auth-page">
+            <div class="auth-card">
+                <div class="brand" style="padding:0; margin-bottom:16px;">
+                    <div class="brand-mark">BC</div>
+                    <div>
+                        <div class="brand-title">New Member Signup</div>
+                        <div class="brand-sub">Submit membership application for Staff / Board approval</div>
+                    </div>
+                </div>
+                {error !== "" ? <div class="alert alert-danger" style="margin-bottom:14px;">{error}</div> : null}
+                <form class="form-grid" onSubmit={doSignup}>
+                    <div class="field"><label>Full Name</label><input required placeholder="Juan Dela Cruz" value={name} onInput={(e) => { name = e.target.value; }} /></div>
+                    <div class="field"><label>Email</label><input type="email" required placeholder="juan@coop.local" value={email} onInput={(e) => { email = e.target.value; }} /></div>
+                    <div class="field"><label>Mobile Number</label><input placeholder="0917-123-4567" value={phone} onInput={(e) => { phone = e.target.value; }} /></div>
+                    <div class="field"><label>Department / Group</label><input placeholder="Logistics / Engineering" value={dept} onInput={(e) => { dept = e.target.value; }} /></div>
+                    <div class="field full"><label>Residential Address</label><input placeholder="Street, Barangay, City" value={addr} onInput={(e) => { addr = e.target.value; }} /></div>
+                    <div class="field"><label>Initial Share Capital Pledge (₱)</label><input type="number" min="500" step="500" required value={pledge} onInput={(e) => { pledge = e.target.value; }} /></div>
+                    <div class="field"><label>Password (min 4 chars)</label><input type="password" required minlength="4" value={pw} onInput={(e) => { pw = e.target.value; }} /></div>
+                    <div class="field full"><button class="btn btn-primary" type="submit" disabled={busy}>Submit Membership Application</button></div>
+                </form>
+                <p style="margin-top:16px; font-size:0.88rem; text-align:center;">Already registered? <a href="/login">Sign In</a></p>
+            </div>
+        </div>
+    );
+}

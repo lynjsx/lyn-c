@@ -1,0 +1,47 @@
+{
+  "name": "lyn-c",
+  "displayName": "Lyn C (.lync)",
+  "description": "Colours, snippets and icons for .lync files: C with JSX.",
+  "version": "0.1.0",
+  "publisher": "lyn",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "lync",
+        "aliases": [
+          "Lyn C",
+          "lync"
+        ],
+        "extensions": [
+          ".lync"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icons/lync-light.svg",
+          "dark": "./icons/lync-dark.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "lync",
+        "scopeName": "source.lync",
+        "path": "./syntaxes/lync.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "lync",
+        "path": "./snippets/lync.json"
+      }
+    ]
+  }
+}

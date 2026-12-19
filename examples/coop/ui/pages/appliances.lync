@@ -1,0 +1,93 @@
+// @Namespace("coop.pages")
+// @Use("coop.actions")
+// @Use("coop.components")
+#include "coop.h"
+
+LynNode AppliancePortal(LynVal *props) {
+    LynVal *m = coop_current_member();
+    int64_t mid = m ? lyn_obj_get_int(m, "id", 1) : 1;
+    LynVal *data = state(coop_loans_data(mid));
+    LynVal *selId = state(lyn_p(lyn_int(1)));
+    LynVal *down = state(lyn_p(lyn_str("2500")));
+    LynVal *term = state(lyn_p(lyn_str("12")));
+    LynVal *cm1 = state(lyn_p(lyn_int(0)));
+    LynVal *msg = state(lyn_p(lyn_str("")));
+    LynVal *err = state(lyn_p(lyn_str("")));
+
+    fn applyApp(e) {
+        e.preventDefault(); msg = ""; err = "";
+        try {
+            const res = await apply_loan_rpc(3, 0, Number(term), "Appliance financing", Number(cm1), 0, Number(selId), Number(down));
+            msg = "Appliance loan " + res.loanNumber + " submitted!";
+            data = await load_loans_rpc();
+        } catch (ex) { err = ex.message || String(ex); }
+    }
+
+    return (
+        <div class="grid" style="gap:18px;">
+            {msg !== "" ? <div class="alert alert-success">{msg}</div> : null}
+            {err !== "" ? <div class="alert alert-danger">{err}</div> : null}
+
+            <div class="grid grid-3">
+                {data.appliances.map((ap) => (
+                    <div key={ap.id} class="card">
+                        <div class="card-header">
+                            <div>
+                                <div class="mono" style="font-size:0.75rem;color:var(--muted)">{ap.sku}</div>
+                                <h3 class="card-title">{ap.name}</h3>
+                            </div>
+                            <span class="badge badge-primary">{ap.warranty_months}m warranty</span>
+                        </div>
+                        <p class="card-sub" style="margin-bottom:10px;">{ap.description}</p>
+                        <div class="row-actions" style="justify-content:space-between;align-items:center;">
+                            <div>
+                                <div style="font-weight:700;color:var(--primary)">Member: {ap.memberFmt}</div>
+                                <div class="card-sub">Retail: {ap.retailFmt} · Stock: {ap.stock}</div>
+                            </div>
+                            <button type="button" class="btn btn-primary btn-sm" onClick={() => { selId = ap.id; }}>Select</button>
+                        </div>
+                    </div>
+                ))}
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">Appliance Loan Application (10% p.a. Flat)</h2>
+                        <div class="card-sub">Finance Coop Mart appliances over 6 to 24 months</div>
+                    </div>
+                </div>
+                <form class="form-grid" onSubmit={applyApp}>
+                    <div class="field full">
+                        <label>Selected Appliance</label>
+                        <select value={String(selId)} onChange={(e) => { selId = Number(e.target.value); }}>
+                            {data.appliances.map((ap) => <option key={ap.id} value={String(ap.id)}>{ap.name} ({ap.memberFmt})</option>)}
+                        </select>
+                    </div>
+                    <div class="field"><label>Downpayment (₱)</label><input type="number" min="0" step="500" value={down} onInput={(e) => { down = e.target.value; }} /></div>
+                    <div class="field"><label>Term (6–24 Months)</label><input type="number" min="6" max="24" value={term} onInput={(e) => { term = e.target.value; }} /></div>
+                    <div class="field full">
+                        <label>Co-Maker (Optional)</label>
+                        <select value={String(cm1)} onChange={(e) => { cm1 = Number(e.target.value); }}>
+                            <option value="0">— None —</option>
+                            {data.eligibleCoMakers.map((m) => <option key={m.id} value={String(m.id)}>{m.name}</option>)}
+                        </select>
+                    </div>
+                    <div class="field full"><button class="btn btn-primary" type="submit">Apply for Appliance Loan</button></div>
+                </form>
+            </div>
+        </div>
+    );
+}
+
+// @Route("/appliances")
+LynNode Appliances(LynVal *props) {
+    LynVal *m = coop_current_member();
+    if (!m) { Page_redirect("/login"); return lyn_empty(); }
+    if (strcmp(lyn_obj_get_str(m, "status", ""), "active") != 0) { Page_redirect("/pending"); return lyn_empty(); }
+    return (
+        <Shell title="Appliance Loans" subtitle="Exclusive member pricing and flexible installment terms on Coop Mart appliances" activePath="/appliances">
+            <AppliancePortal />
+        </Shell>
+    );
+}

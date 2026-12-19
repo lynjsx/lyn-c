@@ -1,0 +1,113 @@
+// @Namespace("coop.components")
+// @Use("coop.actions")
+#include "coop.h"
+
+LynNode SignOutBtn(LynVal *props) {
+    LynVal *busy = state(lyn_p(lyn_bool(false)));
+    fn doOut() {
+        busy = true;
+        await sign_out_member();
+        navigate("/login", { reload: true });
+    }
+    return (
+        <button class="btn btn-sm" style="width:100%" type="button" disabled={busy} onClick={doOut}>
+            Sign Out
+        </button>
+    );
+}
+
+LynNode Shell(LynVal *props, const char *children) {
+    const char *title = lyn_prop_str(props, "title", "Cooperative Portal");
+    const char *subtitle = lyn_prop_str(props, "subtitle", "");
+    const char *activePath = lyn_prop_str(props, "activePath", "/");
+    Page_title(lyn_fmt("%s — BayaniCoop", title));
+
+    LynVal *member = coop_current_member();
+    int64_t mid = member ? lyn_obj_get_int(member, "id", 1) : 1;
+    LynVal *badges = coop_badges(mid);
+    bool staff = coop_is_staff(member);
+
+    int64_t bCoMaker = lyn_obj_get_int(badges, "pendingCoMaker", 0);
+    int64_t bOrders  = staff ? lyn_obj_get_int(badges, "pendingOrders", 0) : 0;
+    int64_t bAppr    = lyn_obj_get_int(badges, "pendingApprovals", 0);
+    int64_t bBoard   = lyn_obj_get_int(badges, "pendingBoard", 0);
+
+    return (
+        <div class="layout">
+            <aside class="sidebar">
+                <div class="brand">
+                    <div class="brand-mark">BC</div>
+                    <div>
+                        <div class="brand-title">BayaniCoop</div>
+                        <div class="brand-sub">Member &amp; Treasury Portal</div>
+                    </div>
+                </div>
+
+                <div>
+                    <div class="nav-section-label">Member Services</div>
+                    <nav class="nav-list">
+                        <a class={activePath === "/" ? "nav-link active" : "nav-link"} href="/"><span>Dashboard</span></a>
+                        <a class={activePath === "/balances" ? "nav-link active" : "nav-link"} href="/balances"><span>Balance View</span></a>
+                        <a class={activePath === "/savings" ? "nav-link active" : "nav-link"} href="/savings"><span>Savings &amp; CBU</span></a>
+                        <a class={activePath === "/loans" ? "nav-link active" : "nav-link"} href="/loans">
+                            <span>Loans &amp; Co-Makers</span>
+                            {bCoMaker > 0 ? <span class="nav-pill">{bCoMaker}</span> : null}
+                        </a>
+                        <a class={activePath === "/appliances" ? "nav-link active" : "nav-link"} href="/appliances"><span>Appliance Loans</span></a>
+                        <a class={activePath === "/store" ? "nav-link active" : "nav-link"} href="/store">
+                            <span>Online Store</span>
+                            {bOrders > 0 ? <span class="nav-pill">{bOrders}</span> : null}
+                        </a>
+                        <a class={activePath === "/raffles" ? "nav-link active" : "nav-link"} href="/raffles"><span>Raffle Draws</span></a>
+                    </nav>
+                </div>
+
+                {staff ? (
+                    <div>
+                        <div class="nav-section-label">Operations &amp; Governance</div>
+                        <nav class="nav-list">
+                            <a class={activePath === "/approvals" ? "nav-link active" : "nav-link"} href="/approvals">
+                                <span>Approvals Queue</span>
+                                {bAppr > 0 ? <span class="nav-pill">{bAppr}</span> : null}
+                            </a>
+                            <a class={activePath === "/employees" ? "nav-link active" : "nav-link"} href="/employees"><span>Employees &amp; Config</span></a>
+                            <a class={activePath === "/board" ? "nav-link active" : "nav-link"} href="/board">
+                                <span>Board of Directors</span>
+                                {bBoard > 0 ? <span class="nav-pill">{bBoard}</span> : null}
+                            </a>
+                            <a class={activePath === "/petty-cash" ? "nav-link active" : "nav-link"} href="/petty-cash"><span>Petty Cash</span></a>
+                            <a class="nav-link" href="/_lyn/studio" data-reload><span>⚙ Lyn Studio</span></a>
+                            <a class="nav-link" href="/_lyn/admin" data-reload><span>🛡 Admin Console</span></a>
+                        </nav>
+                    </div>
+                ) : null}
+
+                <div class="sidebar-footer">
+                    <div class="user-chip">
+                        <div class="user-chip-name">{member.name}</div>
+                        <div class="user-chip-role">{member.memberCode}</div>
+                        <div class="user-chip-role">{member.roleLabel}</div>
+                    </div>
+                    <SignOutBtn />
+                </div>
+            </aside>
+
+            <div class="main-col">
+                <header class="topbar">
+                    <div>
+                        <h1>{title}</h1>
+                        {subtitle !== "" ? <div class="topbar-sub">{subtitle}</div> : null}
+                    </div>
+                    <div class="topbar-actions">
+                        <span class="badge badge-primary">CBU: {member.shareCapitalFmt}</span>
+                        <span class="badge badge-success">Savings: {member.regularSavingsFmt}</span>
+                        <span class="badge">Pts: {member.rewardPoints}</span>
+                    </div>
+                </header>
+                <main class="content">
+                    {children}
+                </main>
+            </div>
+        </div>
+    );
+}

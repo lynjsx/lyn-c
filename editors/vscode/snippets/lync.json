@@ -1,0 +1,124 @@
+{
+  "Component": {
+    "prefix": "ccomp",
+    "body": [
+      "LynNode ${1:Card}(LynVal *props, const char *children) {",
+      "    const char *title = lyn_prop_str(props, \"title\", \"${2:Hello}\");",
+      "    return (",
+      "        <section class=\"${3:card}\">",
+      "            <h2>{title}</h2>",
+      "            {children}$0",
+      "        </section>",
+      "    );",
+      "}"
+    ],
+    "description": "A component"
+  },
+  "Component with state": {
+    "prefix": "cscomp",
+    "body": [
+      "LynNode ${1:Counter}(void) {",
+      "    LynVal *${2:count} = state(${3:0});",
+      "    return <button type=\"button\" onClick={() => { ${2:count} = ${2:count} + 1; }}>{${2:count}}$0</button>;",
+      "}"
+    ],
+    "description": "A component that changes in the browser"
+  },
+  "Page": {
+    "prefix": "cpage",
+    "body": [
+      "// @Route(\"/${1:teas}\")",
+      "LynNode ${2:Teas}(void) {",
+      "    Page_title(\"${3:Teas}\");",
+      "    return (",
+      "        <main>",
+      "            <h1>${0:Teas}</h1>",
+      "        </main>",
+      "    );",
+      "}"
+    ],
+    "description": "A page with its address"
+  },
+  "State": {
+    "prefix": "cstate",
+    "body": [
+      "    LynVal *${1:value} = state(${0:0});"
+    ],
+    "description": "A value the browser may change"
+  },
+  "Context": {
+    "prefix": "cctx",
+    "body": [
+      "    LynVal *${1:cart} = context(\"${2:cart}\", ${0:lyn_obj()});"
+    ],
+    "description": "State shared by the components on the page"
+  },
+  "Live": {
+    "prefix": "clive",
+    "body": [
+      "    LynVal *${1:score} = live(\"${2:score}\", ${0:0});"
+    ],
+    "description": "A value that follows the server"
+  },
+  "Server function": {
+    "prefix": "crpc",
+    "body": [
+      "// @Public",
+      "LynVal *${1:save_item}(const char *${2:name}) {",
+      "    if (!*${2:name}) { lyn_throw(400, \"${3:A name, please}\"); return NULL; }",
+      "    ${0:return lyn_str(\"Saved\");}",
+      "}"
+    ],
+    "description": "A function that handlers can call"
+  },
+  "Endpoint": {
+    "prefix": "cendpoint",
+    "body": [
+      "// @Endpoint(\"${1|GET,POST,PUT,PATCH,DELETE|}\", \"/api/${2:items}\")",
+      "LynVal *${3:api_items}(void) {",
+      "    ${0:return lyn_arr();}",
+      "}"
+    ],
+    "description": "An address that answers with JSON"
+  },
+  "Admin view": {
+    "prefix": "cadmin",
+    "body": [
+      "// @Admin(title=\"${1:Members}\", type=\"${2|table,stats,detail,chart,log,json,form,action,import|}\", group=\"${3:People}\")",
+      "LynVal *${4:admin_members}(void) {",
+      "    ${0:return lyn_arr();}",
+      "}"
+    ],
+    "description": "A view in the Admin Console"
+  },
+  "Permission": {
+    "prefix": "cperm",
+    "body": [
+      "// @Permission(\"${1:items.manage}\")",
+      "void ${2:remove_item}(int64_t id) {",
+      "    ${0:db_exec(\"DELETE FROM items WHERE id = ?\", lyn_arr1(lyn_int(id)));}",
+      "}"
+    ],
+    "description": "A function for who has a permission"
+  },
+  "Job": {
+    "prefix": "cjob",
+    "body": [
+      "// @Job(\"${1:export_csv}\")",
+      "void ${2:export_csv}(const LynVal *payload, int64_t job_id, const char *lease) {",
+      "    ${0:queue_progress(job_id, lease, 100, lyn_obj_get_str(payload, \"name\", \"Done\"));}",
+      "}"
+    ],
+    "description": "A job of the queue"
+  },
+  "At the start": {
+    "prefix": "cinit",
+    "body": [
+      "// @Init",
+      "void ${1:start}(LynApp *app) {",
+      "    ${0:(void)app;}",
+      "}"
+    ],
+    "description": "Runs when the app starts"
+  }
+}

@@ -1,0 +1,15 @@
+// @Namespace("shop.pages")
+// @Route("/")
+LynNode Index(LynVal *props) {
+    Page_title("Tea shop");
+    LynVal *query = state(lyn_str(""));
+
+    return (
+        <section>
+            <h1>Welcome</h1>
+            <p>Tea, and things to make it in.</p>
+            <input type="text" value={query} onInput={(e) => { query = e.target.value; }} placeholder="Search products" />
+            <button type="button" onClick={() => { navigate("/products?q=" + encodeURIComponent(query)); }}>Search</button>
+        </section>
+    );
+}

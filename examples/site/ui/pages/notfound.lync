@@ -1,0 +1,12 @@
+// @Namespace("shop.pages")
+// @NotFound
+LynNode NotFound(LynVal *props) {
+    Page_title("Not found");
+    const char *curPath = Page_path();
+    return (
+        <section>
+            <h1>Nothing here</h1>
+            <p>There is no page at {curPath}. <a href="/">Go home</a></p>
+        </section>
+    );
+}

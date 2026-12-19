@@ -1,0 +1,126 @@
+// @Namespace("coop.pages")
+// @Use("coop.actions")
+// @Use("coop.components")
+#include "coop.h"
+
+LynNode StorePortal(LynVal *props) {
+    LynVal *m = coop_current_member();
+    int64_t mid = m ? lyn_obj_get_int(m, "id", 1) : 1;
+    bool isStaff = coop_is_staff(m);
+    LynVal *data = state(coop_store_data(mid));
+    LynVal *cat = state(lyn_p(lyn_str("ALL")));
+    LynVal *payMethod = state(lyn_p(lyn_str("savings")));
+    LynVal *msg = state(lyn_p(lyn_str("")));
+    LynVal *err = state(lyn_p(lyn_str("")));
+
+    fn buyNow(pid) {
+        msg = ""; err = "";
+        try {
+            const res = await place_order_rpc(Number(pid), 1, payMethod, "");
+            data = await load_store_rpc();
+            msg = "Order " + res.orderNumber + " placed! Points credited to your member account.";
+        } catch (ex) { err = ex.message || String(ex); }
+    }
+
+    fn setStatus(oid, st) {
+        msg = ""; err = "";
+        try {
+            await update_order_status_rpc(Number(oid), st);
+            data = await load_store_rpc();
+            msg = "Order status updated to " + st + ".";
+        } catch (ex) { err = ex.message || String(ex); }
+    }
+
+    return (
+        <div class="grid" style="gap:18px;">
+            {msg !== "" ? <div class="alert alert-success">{msg}</div> : null}
+            {err !== "" ? <div class="alert alert-danger">{err}</div> : null}
+
+            <div class="card">
+                <div class="card-header">
+                    <div class="row-actions">
+                        {["ALL", "Appliances", "Tech & Work", "Groceries", "Home & Living"].map((c) => (
+                            <button key={c} type="button" class={cat === c ? "btn btn-primary btn-sm" : "btn btn-sm"} onClick={() => { cat = c; }}>{c}</button>
+                        ))}
+                    </div>
+                    <div class="row-actions">
+                        <span class="card-sub">Payment:</span>
+                        <select value={payMethod} onChange={(e) => { payMethod = e.target.value; }}>
+                            <option value="savings">Regular Savings</option>
+                            <option value="cash_pickup">Cash on Pickup</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="grid grid-3">
+                    {data.products.filter((p) => cat === "ALL" || p.category === cat).map((p) => (
+                        <div key={p.id} class="card">
+                            <div class="card-header">
+                                <div>
+                                    <div class="mono" style="font-size:0.75rem;color:var(--muted)">{p.sku} · {p.category}</div>
+                                    <h3 class="card-title">{p.name}</h3>
+                                </div>
+                                <span class="badge">Stock: {p.stock}</span>
+                            </div>
+                            <p class="card-sub" style="margin-bottom:10px;">{p.description}</p>
+                            <div class="row-actions" style="justify-content:space-between;align-items:center;">
+                                <div>
+                                    <div style="font-weight:700;color:var(--primary)">{p.memberFmt}</div>
+                                    <div class="card-sub">Retail {p.retailFmt}</div>
+                                </div>
+                                <button type="button" class="btn btn-primary btn-sm" disabled={p.stock <= 0} onClick={() => buyNow(p.id)}>
+                                    {p.stock > 0 ? "Order Now" : "Sold Out"}
+                                </button>
+                            </div>
+                        </div>
+                    ))}
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">{isStaff ? "All Coop Mart Orders" : "My Orders"}</h2>
+                        <div class="card-sub">Order history &amp; fulfillment tracking</div>
+                    </div>
+                </div>
+                <div class="table-wrap">
+                    <table>
+                        <thead><tr><th>Order #</th><th>Member</th><th>Product</th><th class="num">Qty</th><th class="num">Total</th><th>Payment</th><th>Status</th>{isStaff ? <th>Action</th> : null}</tr></thead>
+                        <tbody>
+                            {data.orders.map((o) => (
+                                <tr key={o.id}>
+                                    <td class="mono">{o.order_number}</td>
+                                    <td>{o.member_name}</td>
+                                    <td>{o.product_name}</td>
+                                    <td class="num">{o.qty}</td>
+                                    <td class="num">{o.totalFmt}</td>
+                                    <td><span class="badge">{o.pay_method}</span></td>
+                                    <td><span class={o.status === "completed" ? "badge badge-success" : "badge badge-warning"}>{o.status}</span></td>
+                                    {isStaff ? (
+                                        <td>
+                                            {o.status === "pending" ? (
+                                                <button type="button" class="btn btn-primary btn-sm" onClick={() => setStatus(o.id, "completed")}>Mark Fulfilled</button>
+                                            ) : <span class="card-sub">—</span>}
+                                        </td>
+                                    ) : null}
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    );
+}
+
+// @Route("/store")
+LynNode Store(LynVal *props) {
+    LynVal *m = coop_current_member();
+    if (!m) { Page_redirect("/login"); return lyn_empty(); }
+    if (strcmp(lyn_obj_get_str(m, "status", ""), "active") != 0) { Page_redirect("/pending"); return lyn_empty(); }
+    return (
+        <Shell title="Coop Mart Online Store" subtitle="Discounted member pricing on groceries, home essentials & appliances" activePath="/store">
+            <StorePortal />
+        </Shell>
+    );
+}

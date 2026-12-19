@@ -1,0 +1,30 @@
+// @Namespace("roster.components")
+
+// What the working-time rules say about a shift this long
+// @Public
+LynVal *check_shift_length(int64_t hours) {
+    return lyn_str(hours >= 9 ? "Too long: split this shift" : "Allowed, with a 30-minute break");
+}
+
+// Asks the server with check_shift_length and shows the answer: the if follows the state in the browser
+LynNode ShiftCheck(void) {
+    LynVal *count = state(4);
+    LynVal *answer = state("");
+
+    if (answer != "") {
+        return (
+            <div class="card" style="display:block;margin-top:16px;padding:16px">
+                <strong>{answer}</strong>
+                {" "}<button type="button" class="btn btn-sm" onClick={() => { answer = ""; }}>Change</button>
+            </div>
+        );
+    }
+    return (
+        <div class="card" style="display:block;margin-top:16px;padding:16px">
+            <strong>Shift length:</strong> {count} hours
+            {" "}<button type="button" class="btn btn-sm" disabled={count <= 4} onClick={() => { count = count - 1; }}>Less</button>
+            {" "}<button type="button" class="btn btn-sm" onClick={() => { count = count + 1; }}>More</button>
+            {" "}<button type="button" class="btn btn-sm btn-primary" onClick={() => { answer = await check_shift_length(count); }}>Check the rules</button>
+        </div>
+    );
+}

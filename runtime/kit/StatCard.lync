@@ -1,0 +1,13 @@
+// @Namespace("app.components")
+#include "lyn.h"
+
+// One figure: <StatCard label="Orders today" value={count} trend="+12%" />
+LynNode StatCard(LynVal *props) {
+    return (
+        <div class="stat-card">
+            <div class="stat-label">{props.label}</div>
+            <div class="stat-value">{props.value}</div>
+            {props.trend ? <div class="stat-trend">{props.trend}</div> : null}
+        </div>
+    );
+}

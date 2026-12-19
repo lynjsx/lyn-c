@@ -1,0 +1,15 @@
+// @Namespace("app.components")
+#include "lyn.h"
+
+// A field of a form with its label and its error:
+// <FormField name="email" label="Email" type="email" value={email} error={email_error} />
+LynNode FormField(LynVal *props) {
+    const char *error = lyn_prop_str(props, "error", "");
+    return (
+        <label class="form-field">
+            <span>{props.label}</span>
+            <input name={props.name} type={props.type ?? "text"} value={props.value} aria-invalid={error != "" ? "true" : "false"} />
+            {error != "" ? <small class="form-error" role="alert">{error}</small> : null}
+        </label>
+    );
+}
