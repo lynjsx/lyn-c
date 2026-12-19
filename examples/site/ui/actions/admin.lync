@@ -1,0 +1,6 @@
+#include "catalog.h"
+
+// @Admin(title="Catalog", type="table", group="Shop", description="Every product with its price")
+LynVal *admin_catalog(void) {
+    return site_catalog_list("price", "");
+}
