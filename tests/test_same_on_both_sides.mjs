@@ -77,6 +77,12 @@ const VIEWS = {
   Strcmp: `LynVal *s = state("b"); const char *v = lyn_as_str(s, ""); bool b = strcmp(v, "b") == 0 && n > 0; return <p>{b ? "b" : "-"}${NEXT}</p>;`,
   Null: `LynVal *x = state(lyn_null()); if (x || n == 0) return <p>none${NEXT}</p>; return <p>some${NEXT}</p>;`,
   Switched: `LynNode v = NULL; if (n > 0) v = <b>{n}</b>; return <div>{v}${NEXT}</div>;`,
+  StateIfElse: `LynVal *t = state("low"); if (n > 1) { t = "high"; } else { t = "low"; } return <div class={t}>{t}${NEXT}</div>;`,
+  StateFirst: `LynVal *t = state("low"); if (n > 1) t = "high"; return <div>{t}${NEXT}</div>;`,
+  StateChain: `LynVal *a = state(0); a = n * 2; LynVal *b = state(lyn_str("small")); if (a > 2) { b = "big"; } LynVal *c = state(0); c += a; c++; return <p>{a} {b} {c}${NEXT}</p>;`,
+  StateMixed: `LynVal *fixed = state(1); fixed = fixed + 1; if (fixed == 2) fixed += 5; LynVal *t = state(fixed); t = n + fixed; const char *s = t; return <p title={s}>{fixed} {t}${NEXT}</p>;`,
+  StateLists: `LynVal *list = state(lyn_arr()); if (n > 0) list = lyn_json("[4,5]"); return <ul>{list.map((x) => <li>{x}</li>)}${NEXT}</ul>;`,
+  StateReturn: `LynVal *t = state(false); t = n == 1; if (t) return <p>one${NEXT}</p>; return <p>{t ? "?" : "other"}${NEXT}</p>;`,
   Function: `fn go() { n = n === 2 ? 0 : n + 1; }\n return <div>{n}<button onClick={go}>next</button></div>;`,
 };
 
