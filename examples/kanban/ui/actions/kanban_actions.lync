@@ -16,7 +16,7 @@ LynVal *switch_user(int64_t user_id) {
     return u ? u : lyn_null();
 }
 
-// @Public @RateLimit(30, 60)
+// @Public @RateLimit(10, 300)
 LynVal *sign_in_user(const char *email, const char *password) {
     LynVal *u = kanban_sign_in(email, password);
     return u ? u : lyn_null();
@@ -178,14 +178,17 @@ LynVal *job_export_project_csv(LynReqCtx *rc, const LynVal *payload, int64_t job
 /* ---- REST Endpoints & Admin Console Panels (/_lyn/admin) ---- */
 
 // @Endpoint("GET", "/api/health")
+// @Permission("admin.access")
 // @Admin(group="Dashboard", renderer="stats", label="Workspace Health", description="Live database record counts and queue depth", order=1)
 LynVal *api_health(void) {
+    /* Record counts are operational data, so this is for the admin console only; the
+       unauthenticated liveness probe is the framework's /_lyn/health. */
     LynVal *p = db_query_one("SELECT COUNT(*) AS n FROM projects", NULL);
     LynVal *t = db_query_one("SELECT COUNT(*) AS n FROM tasks", NULL);
     LynVal *u = db_query_one("SELECT COUNT(*) AS n FROM users", NULL);
     LynVal *o = lyn_obj();
     lyn_obj_set_bool(o, "ok", true);
-    lyn_obj_set_str(o, "app", "SprintFlow (Lyn-C)");
+    lyn_obj_set_str(o, "app", "SprintFlow");
     lyn_obj_set_int(o, "projects", p ? lyn_obj_get_int(p, "n", 0) : 0);
     lyn_obj_set_int(o, "tasks", t ? lyn_obj_get_int(t, "n", 0) : 0);
     lyn_obj_set_int(o, "users", u ? lyn_obj_get_int(u, "n", 0) : 0);

@@ -1,7 +1,7 @@
 // @Namespace("coop.actions")
 #include "coop.h"
 
-// @Public @RateLimit(30, 60)
+// @Public @RateLimit(10, 300)
 LynVal *sign_in_member(const char *email, const char *password) {
     LynVal *r = coop_sign_in(email, password);
     return r ? r : lyn_obj();

@@ -12,7 +12,7 @@ LynVal *switch_persona(int64_t emp_id) {
     return u ? u : lyn_null();
 }
 
-// @Public @RateLimit(30, 60)
+// @Public @RateLimit(10, 300)
 LynVal *sign_in_employee(const char *email, const char *password) {
     LynVal *u = roster_sign_in(email, password);
     return u ? u : lyn_null();
@@ -126,14 +126,17 @@ LynVal *job_export_payroll_csv(LynReqCtx *rc, const LynVal *payload, int64_t job
 }
 
 // @Endpoint("GET", "/api/health")
+// @Permission("admin.access")
 // @Admin(group="Operations", type="stats", title="Roster Health", description="Live department, staff, and shift counts", order=1)
 LynVal *api_roster_health(void) {
+    /* Record counts are operational data, so this is for the admin console only; the
+       unauthenticated liveness probe is the framework's /_lyn/health. */
     LynVal *d = db_query_one("SELECT COUNT(*) AS n FROM departments", NULL);
     LynVal *e = db_query_one("SELECT COUNT(*) AS n FROM employees", NULL);
     LynVal *s = db_query_one("SELECT COUNT(*) AS n FROM shifts", NULL);
     LynVal *o = lyn_obj();
     lyn_obj_set_bool(o, "ok", true);
-    lyn_obj_set_str(o, "app", "ShiftGrid (Lyn-C)");
+    lyn_obj_set_str(o, "app", "ShiftGrid");
     lyn_obj_set_int(o, "departments", d ? lyn_obj_get_int(d, "n", 0) : 0);
     lyn_obj_set_int(o, "employees", e ? lyn_obj_get_int(e, "n", 0) : 0);
     lyn_obj_set_int(o, "shifts", s ? lyn_obj_get_int(s, "n", 0) : 0);

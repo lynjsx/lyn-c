@@ -755,31 +755,65 @@ bool roster_claim_open_shift(int64_t shift_id) {
 LynVal *roster_list_requests(void) {
     LynVal *user = roster_current_user();
     int64_t uid = user ? lyn_obj_get_int(user, "id", 0) : 0;
+    /* Only approvers (manager/lead) see the whole queue. A plain staff member sees
+       only requests they are a party to, so colleagues' time-off reasons — which can
+       be medical — are never disclosed to peers. */
+    bool canApprove = is_allowed("roster.approve");
 
-    LynVal *swaps = db_query(
-        "SELECT r.id,r.shift_id,r.reason,r.status,COALESCE(r.reviewed_by,'') AS reviewed_by,"
-        " s.work_date AS shift_date, s.start_time || '–' || s.end_time AS shift_time,"
-        " d.code AS dept_code, d.color AS dept_color,"
-        " req.name AS requester_name, COALESCE(tgt.name,'Open Pool') AS target_name "
-        "FROM swap_requests r JOIN shifts s ON s.id=r.shift_id JOIN departments d ON d.id=s.department_id "
-        "JOIN employees req ON req.id=r.requester_id LEFT JOIN employees tgt ON tgt.id=r.target_employee_id "
-        "ORDER BY r.created_at DESC", NULL);
-    LynVal *offs = db_query(
-        "SELECT t.id,t.start_date,t.end_date,t.type,t.reason,t.status,COALESCE(t.reviewed_by,'') AS reviewed_by,"
-        " e.name AS employee_name "
-        "FROM time_off t JOIN employees e ON e.id=t.employee_id ORDER BY t.created_at DESC", NULL);
+    LynVal *swaps, *offs;
+    if (canApprove) {
+        swaps = db_query(
+            "SELECT r.id,r.shift_id,r.reason,r.status,COALESCE(r.reviewed_by,'') AS reviewed_by,"
+            " s.work_date AS shift_date, s.start_time || '–' || s.end_time AS shift_time,"
+            " d.code AS dept_code, d.color AS dept_color,"
+            " req.name AS requester_name, COALESCE(tgt.name,'Open Pool') AS target_name "
+            "FROM swap_requests r JOIN shifts s ON s.id=r.shift_id JOIN departments d ON d.id=s.department_id "
+            "JOIN employees req ON req.id=r.requester_id LEFT JOIN employees tgt ON tgt.id=r.target_employee_id "
+            "ORDER BY r.created_at DESC", NULL);
+        offs = db_query(
+            "SELECT t.id,t.start_date,t.end_date,t.type,t.reason,t.status,COALESCE(t.reviewed_by,'') AS reviewed_by,"
+            " e.name AS employee_name "
+            "FROM time_off t JOIN employees e ON e.id=t.employee_id ORDER BY t.created_at DESC", NULL);
+    } else {
+        swaps = db_query(
+            "SELECT r.id,r.shift_id,r.reason,r.status,COALESCE(r.reviewed_by,'') AS reviewed_by,"
+            " s.work_date AS shift_date, s.start_time || '–' || s.end_time AS shift_time,"
+            " d.code AS dept_code, d.color AS dept_color,"
+            " req.name AS requester_name, COALESCE(tgt.name,'Open Pool') AS target_name "
+            "FROM swap_requests r JOIN shifts s ON s.id=r.shift_id JOIN departments d ON d.id=s.department_id "
+            "JOIN employees req ON req.id=r.requester_id LEFT JOIN employees tgt ON tgt.id=r.target_employee_id "
+            "WHERE r.requester_id=? OR r.target_employee_id=? "
+            "ORDER BY r.created_at DESC", lyn_arr2(lyn_int(uid), lyn_int(uid)));
+        offs = db_query(
+            "SELECT t.id,t.start_date,t.end_date,t.type,t.reason,t.status,COALESCE(t.reviewed_by,'') AS reviewed_by,"
+            " e.name AS employee_name "
+            "FROM time_off t JOIN employees e ON e.id=t.employee_id WHERE t.employee_id=? ORDER BY t.created_at DESC",
+            lyn_arr1(lyn_int(uid)));
+    }
     LynVal *my_shifts = db_query(
         "SELECT s.id, s.work_date || ' · ' || d.code || ' (' || s.start_time || '–' || s.end_time || ')' AS label "
         "FROM shifts s JOIN departments d ON d.id=s.department_id WHERE s.employee_id=? ORDER BY s.work_date ASC LIMIT 20",
         lyn_arr1(lyn_int(uid)));
     LynVal *emps = db_query("SELECT id,name,title FROM employees WHERE active=1 ORDER BY name ASC", NULL);
 
+    /* pendingCount is the approval-queue size for approvers; for staff it is how many
+       of their own requests are still pending. */
+    int64_t pending = 0;
+    if (canApprove) {
+        pending = roster_pending_count();
+    } else {
+        for (size_t i = 0; i < lyn_arr_len(swaps); i++)
+            if (strcmp(lyn_obj_get_str(lyn_arr_get(swaps, i), "status", ""), "pending") == 0) pending++;
+        for (size_t i = 0; i < lyn_arr_len(offs); i++)
+            if (strcmp(lyn_obj_get_str(lyn_arr_get(offs, i), "status", ""), "pending") == 0) pending++;
+    }
+
     LynVal *out = lyn_obj();
     lyn_obj_set(out, "swaps", lyn_clone(swaps));
     lyn_obj_set(out, "timeOff", lyn_clone(offs));
     lyn_obj_set(out, "myShifts", lyn_clone(my_shifts));
     lyn_obj_set(out, "employees", lyn_clone(emps));
-    lyn_obj_set_int(out, "pendingCount", roster_pending_count());
+    lyn_obj_set_int(out, "pendingCount", pending);
     return lyn_p(out);
 }
 
