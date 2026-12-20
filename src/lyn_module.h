@@ -53,6 +53,7 @@ typedef struct LynProject {
     LynProto  *protos;
     int        nprotos, cprotos;
     LynVal    *seen;              /* header path -> true */
+    bool       debug;             /* browser code with source maps, too */
     bool       alone;             /* one file without its app: what other files have isn't known */
 } LynProject;
 

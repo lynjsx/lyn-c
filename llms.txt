@@ -95,5 +95,7 @@ usual methods of text and lists. In handlers also everything the browser has, na
 ## Commands
 
 lync new|serve|check|list|compile|migrate|queue:work|queue:stats|schedule:list|ui:list|ui:add|clear|lsp
+`serve --reuse` ends with status 0 when this app's server already has the port. `lync new` writes .vscode/ with breakpoints in
+handlers (development pages carry a source map, production pages none) and in C (`serve --debug`, port 8090). See docs/editors.md.
 
 More: docs/README.md

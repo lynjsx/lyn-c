@@ -9,6 +9,7 @@
 #include "lyn_cron.h"
 #include "lyn_html.h"
 #include "lyn_module.h"
+#include "lyn_sourcemap.h"
 #include "lyn_project.h"
 #include "lyn_runtime_files.h"
 
@@ -1005,10 +1006,13 @@ static void write_module(LynModule *m, LynCompileResult *res) {
         lyn_compile_component(m, d, &o);
         lynbuf_puts(&c, o.c);
         lynbuf_putc(&c, '\n');
-        lynbuf_puts(&js, o.js);
+        char *code = lyn_map_strip(o.js);
+        lynbuf_puts(&js, code);
         LynVal *cm = base_of(m, d);
         lyn_obj_set_bool(cm, "is_reactive", *o.js != '\0');
-        lyn_obj_set_str(cm, "js", o.js);
+        lyn_obj_set_str(cm, "js", code);
+        if (*code && m->pr->debug) { char *t = lyn_map_debug(o.js, m->src.path, m->src.text, d->qname); lyn_obj_set_str(cm, "js_debug", t); free(t); }
+        free(code);
         lyn_obj_set_bool(cm, "needs_blocks", o.blocks);
         lyn_obj_set_bool(cm, "needs_context", o.context);
         lyn_obj_set_bool(cm, "needs_server", o.server);
@@ -1024,9 +1028,9 @@ static void write_module(LynModule *m, LynCompileResult *res) {
     lynbuf_free(&others);
 }
 
-static LynCompileResult **compile_all(const char *root, const char *const *paths, const char *const *sources, size_t n, const char *const *helpers, size_t nh, bool alone) {
+static LynCompileResult **compile_all(const char *root, const char *const *paths, const char *const *sources, size_t n, const char *const *helpers, size_t nh, bool alone, bool debug) {
     LynCompileResult **out = (LynCompileResult **)calloc(n + 1, sizeof(*out));
-    LynProject pr = {.alone = alone, .n = (int)n, .seen = lyn_obj()};
+    LynProject pr = {.alone = alone, .debug = debug, .n = (int)n, .seen = lyn_obj()};
     pr.m = (LynModule *)calloc(n + 1, sizeof(LynModule));
     char **texts = (char **)calloc(n + 1, sizeof(char *)), path[64];
     g_root = root;
@@ -1082,19 +1086,19 @@ static LynCompileResult **compile_all(const char *root, const char *const *paths
     return out;
 }
 
-LynCompileResult **lyn_compile_files(const char *root, const char *const *paths, const char *const *sources, size_t n, const char *const *helpers, size_t nh) {
-    return compile_all(root, paths, sources, n, helpers, nh, false);
+LynCompileResult **lyn_compile_files(const char *root, const char *const *paths, const char *const *sources, size_t n, const char *const *helpers, size_t nh, bool debug) {
+    return compile_all(root, paths, sources, n, helpers, nh, false, debug);
 }
 
 LynCompileResult *lyn_compile_source(const char *source, const char *filename) {
     const char *f = filename ? filename : "App.lync", *s = source ? source : "";
-    LynCompileResult **all = compile_all(NULL, &f, &s, 1, NULL, 0, true), *one = all[0];
+    LynCompileResult **all = compile_all(NULL, &f, &s, 1, NULL, 0, true, false), *one = all[0];
     free(all);
     return one;
 }
 
 LynCompileResult *lyn_compile_file(const char *filepath) {
-    LynCompileResult **all = compile_all(NULL, &filepath, NULL, 1, NULL, 0, true), *one = all[0];
+    LynCompileResult **all = compile_all(NULL, &filepath, NULL, 1, NULL, 0, true, false), *one = all[0];
     free(all);
     return one;
 }

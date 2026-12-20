@@ -1814,6 +1814,11 @@ static void cap_cond(Cx *cx, Nd *n, const char *bag, const char **t, const char 
 static void js(Cx *cx, Nd *n, LynBuf *b);
 static void js_cond(Cx *cx, Nd *n, LynBuf *b);
 
+/* Marks for the source map, see lyn_sourcemap.h. A statement of a handler starts a line of its own in the code for
+ * debugging: on a line that also runs when the page loads, a breakpoint would stop there. */
+static void mark(LynBuf *b, size_t pos) { lynbuf_appendf(b, "\x01%zu\x02", pos); }
+static void mark_end(LynBuf *b) { lynbuf_puts(b, "\x01\x02"); }
+
 static void js_args(Cx *cx, Nd *n, int from, LynBuf *b) {
     for (int i = from; i < n->n; i++) {
         if (i > from) lynbuf_putc(b, ',');
@@ -1828,6 +1833,7 @@ static void js_arrow(Cx *cx, Nd *n, LynBuf *b) {
     lynbuf_puts(b, ")=>");
     if (n->b) { js(cx, n->b, b); return; }
     bool o = n->a->k == N_OBJ;
+    if (cx->in_handler) mark(b, n->a->s);
     if (o) lynbuf_putc(b, '(');
     js(cx, n->a, b);
     if (o) lynbuf_putc(b, ')');
@@ -1846,7 +1852,8 @@ static void js_event(Cx *cx, Nd *f, LynBuf *b) {
     bool aw = ((f->a ? f->a->fl : 0) | (f->b ? f->b->fl : 0)) & F_AWAIT;
     lynbuf_appendf(b, "%sfunction($s,$p%s%s){", aw || f->async_ ? "async " : "", f->n ? "," : "", f->n ? ((Var *)f->v[0]->var)->js : "");
     if (f->b) for (int i = 0; i < f->b->n; i++) js(cx, f->b->v[i], b);
-    else { js(cx, f->a, b); lynbuf_putc(b, ';'); }
+    else { mark(b, f->a->s); js(cx, f->a, b); lynbuf_putc(b, ';'); }
+    mark_end(b);
     lynbuf_putc(b, '}');
     cx->in_handler = h;
 }
@@ -1900,8 +1907,14 @@ static void js_show(Cx *cx, Nd *n, LynBuf *b) {
     lynbuf_putc(b, ')');
 }
 
+static void js_of(Cx *cx, Nd *n, LynBuf *b);
 static void js(Cx *cx, Nd *n, LynBuf *b) {
     if (!n || cx->failed) return;
+    if (cx->in_handler && (n->k == S_VAR || n->k == S_EXPR || n->k == S_IF || n->k == S_FOR || n->k == S_FOROF || n->k == S_WHILE || n->k == S_DO || n->k == S_RETURN
+        || n->k == S_BREAK || n->k == S_CONTINUE || n->k == S_THROW || n->k == S_SWITCH)) mark(b, n->s);
+    js_of(cx, n, b);
+}
+static void js_of(Cx *cx, Nd *n, LynBuf *b) {
     if (n->k < N_JSX && n->k != N_ARROW && sent(n)) { lynbuf_appendf(b, "$p.%s", key_of(cx, n)); return; }
     static const char *const UN[] = {"!", "-", "+", "typeof ", "void ", "delete ", "await "};
     bool h = cx->in_handler;
@@ -2004,7 +2017,7 @@ static void js(Cx *cx, Nd *n, LynBuf *b) {
         case S_IF: lynbuf_puts(b, "if("); js_cond(cx, n->a, b); lynbuf_putc(b, ')'); js_stmt(cx, n->b, b); if (n->c) { lynbuf_puts(b, "else"); js_stmt(cx, n->c, b); } return;
         case S_FOR:
             lynbuf_puts(b, "for(");
-            js(cx, n->a, b); /* with its ; */
+            if (n->a) js_of(cx, n->a, b); /* with its ; */
             if (n->b) js(cx, n->b, b);
             lynbuf_putc(b, ';');
             if (n->c) js(cx, n->c, b);
@@ -2374,6 +2387,7 @@ static void put_value(Cx *cx, Stmt *x, Flow *fl) {
     OUT("}");
     bool d = cx->in_d;
     cx->in_d = true;
+    mark(cx->d, x->s);
     lynbuf_appendf(cx->d, "$d.%s=", v->js);
     if (v->node) js_show(cx, n, cx->d); else js(cx, n, cx->d);
     lynbuf_puts(cx->d, ";\n");
@@ -2559,6 +2573,7 @@ static void emit_page(Cx *cx, Stmt *x, Flow *fl) {
     OUT("if(%s){", on);
     const char *v = val(cx, n);
     OUT("%s(lyn_js_html(%s));}lyn_rt_mark(__rt);}", x->op, v);
+    mark(cx->d, x->s);
     lynbuf_appendf(cx->d, "$d.$%s%s", K[k], k == 1 ? "+=$c.t(" : "=");
     js(cx, n, cx->d);
     lynbuf_puts(cx->d, k == 1 ? ");\n" : ";\n");
@@ -2647,6 +2662,7 @@ static void emit_fn(Cx *cx, Stmt *x) {
         for (int i = 0; i < f->n; i++) lynbuf_appendf(&cx->fns, ",%s", ((Var *)f->v[i]->var)->js);
         lynbuf_puts(&cx->fns, "){");
         for (int i = 0; i < f->b->n; i++) js(cx, f->b->v[i], &cx->fns);
+        mark_end(&cx->fns);
         lynbuf_puts(&cx->fns, "}\n");
         cx->in_handler = h;
     }
@@ -2742,6 +2758,7 @@ static void emit_if(Cx *cx, Stmt *x, Flow *fl, const char *reach) {
     if (da.len || db.len) {
         bool in_d = cx->in_d;
         cx->in_d = true;
+        mark(d, x->s);
         lynbuf_puts(d, "if(");
         js_cond(cx, c, d);
         lynbuf_appendf(d, "){%s}", da.data ? da.data : "");

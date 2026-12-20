@@ -25,6 +25,7 @@ file and needs nothing else from this folder.
 |---|---|
 | `lyn.json` | name, `database` (a file, or `:memory:`), `port`, `auth.table` |
 | `.env` | secrets and settings, see [Security](security.md) |
+| `.vscode/` | [breakpoints in VS Code](editors.md#debug-in-vs-code) |
 | `public/` | files served as they are |
 | `ui/pages/index.lync` | `/` |
 | `ui/pages/about.lync` | `/about` |

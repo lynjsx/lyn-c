@@ -146,11 +146,15 @@ static void add_error(LynVal *errors, const char *code, const char *file, int64_
     lyn_arr_push(errors, e);
 }
 
+static bool delete_tree(const char *path, int depth);
+
 #if defined(__APPLE__)
 #define LIB_EXT "dylib"
 #else
 #define LIB_EXT "so"
 #endif
+
+bool lyn_app_debug_build;
 
 /* lyn.json: "cc": ["-lcurl"] adds to what the C compiler gets */
 static bool build_native_bundle(LynApp *app, const char *const *c_files, size_t n_c,
@@ -172,6 +176,7 @@ static bool build_native_bundle(LynApp *app, const char *const *c_files, size_t 
     size_t a = 0;
     argv[a++] = (char *)lyn_cc_bin();
     for (int i = 0; FLAGS[i]; i++) argv[a++] = (char *)FLAGS[i];
+    if (lyn_app_debug_build) { argv[a++] = "-g"; argv[a++] = "-O0"; }
     argv[a++] = inc1;
     argv[a++] = inc3;
 #if defined(__APPLE__)
@@ -201,6 +206,15 @@ static bool build_native_bundle(LynApp *app, const char *const *c_files, size_t 
     lynbuf_puts(&out, "");
     bool ok = lyn_run_cc(argv, &out);
     free(argv);
+#if defined(__APPLE__)
+    if (ok && lyn_app_debug_build) { /* what the debugger reads stands beside the library and has its name */
+        char from[PATH_MAX + 80], to[PATH_MAX + 80];
+        snprintf(from, sizeof(from), "%s.dSYM", tmp);
+        snprintf(to, sizeof(to), "%s.dSYM", out_path);
+        delete_tree(to, 0);
+        (void)rename(from, to);
+    }
+#endif
     if (ok && rename(tmp, out_path) != 0) { ok = false; lynbuf_appendf(&out, "\n%s can't be written", out_path); }
     if (!ok) {
         if (!lyn_cc_errors(out.data, errors)) add_error(errors, "C", NULL, 0, out.data);
@@ -223,7 +237,9 @@ static void clean_cache(const char *root) {
         char p[PATH_MAX + 300];
         struct stat st;
         snprintf(p, sizeof(p), "%s/%s", dir, de->d_name);
-        if (lstat(p, &st) == 0 && S_ISREG(st.st_mode) && now - st.st_mtime > 7 * 86400) unlink(p);
+        if (lstat(p, &st) != 0 || now - st.st_mtime <= 7 * 86400) continue;
+        if (S_ISREG(st.st_mode)) unlink(p);
+        else if (S_ISDIR(st.st_mode)) delete_tree(p, 0); /* .dSYM */
     }
     closedir(dp);
 }
@@ -361,7 +377,7 @@ static bool compile_and_load(LynApp *app, bool load_runtime, LynVal *errors) {
     const char **paths = (const char **)calloc(n + 1, sizeof(char *)), **hp = (const char **)calloc(nh + 1, sizeof(char *));
     for (size_t i = 0; i < n; i++) paths[i] = lyn_as_str(lyn_arr_get(lync, i), "");
     for (size_t i = 0; i < nh; i++) hp[i] = lyn_as_str(lyn_arr_get(helpers, i), "");
-    app->files = lyn_compile_files(app->root_dir, paths, NULL, n, hp, nh);
+    app->files = lyn_compile_files(app->root_dir, paths, NULL, n, hp, nh, !lyn_env_is_prod(&app->env));
     app->file_count = n;
 
     char pages_dir[PATH_MAX + 300];
@@ -470,6 +486,7 @@ static bool compile_and_load(LynApp *app, bool load_runtime, LynVal *errors) {
     LynBuf in; lynbuf_init(&in);
     lynbuf_puts(&in, LYN_C_VERSION "\n");
     lynbuf_puts(&in, lyn_cc_bin());
+    if (lyn_app_debug_build) lynbuf_puts(&in, " -g");
     hash_files(&in, lync);
     hash_files(&in, helpers);
     hash_files(&in, headers);
@@ -751,8 +768,8 @@ bool lyn_app_scaffold_new(const char *target_dir, char *err, size_t cap) {
     for (int writing = 0; writing < 2; writing++) { /* first look, so nothing half-made stays behind */
         for (const LynRuntimeFile *f = lyn_runtime_files; f->name; f++) {
             if (strncmp(f->name, "new/", 4) != 0) continue;
-            const char *name = strcmp(f->name, "new/gitignore") == 0 ? ".gitignore" : f->name + 4;
-            if (snprintf(p, sizeof(p), "%s/%s", target_dir, name) >= (int)sizeof(p)) { snprintf(err, cap, "The path is too long"); return false; }
+            const char *name = f->name + 4, *dot = strcmp(name, "gitignore") == 0 || strncmp(name, "vscode/", 7) == 0 ? "." : "";
+            if (snprintf(p, sizeof(p), "%s/%s%s", target_dir, dot, name) >= (int)sizeof(p)) { snprintf(err, cap, "The path is too long"); return false; }
             if (!writing && access(p, F_OK) == 0) { snprintf(err, cap, "%s is already there", p); return false; }
             char *sl = strrchr(p, '/');
             if (writing) { *sl = '\0'; lyn_mkdir_p(p); *sl = '/'; }
