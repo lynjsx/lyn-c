@@ -2784,3 +2784,224 @@ bool lyn_compile_component(LynModule *m, LynDecl *d, LynCompOut *out) {
     lynbuf_free(&c); lynbuf_free(&dj); lynbuf_free(&cx->fns); lynbuf_free(&cx->regs); lynbuf_free(&cx->root);
     return !cx->failed;
 }
+
+/* ================= The component graph of Studio ================= */
+
+/* What one component uses, read with the parser of the compiler: the props it reads, the component tags of its
+ * markup, the context() it declares and whether a handler changes it, and the request values of the server. */
+typedef struct {
+    Cx         *cx;
+    const char *props;          /* name of its LynVal *props parameter, or NULL */
+    LynVal     *out;            /* { props: [], renders: [], hooks: [], server: [], assigned: {} } */
+    bool        writes_only;    /* in a fn: only what it changes counts */
+} Gr;
+
+static const char *g_text(Gr *g, const Nd *n) { return n ? cut(g->cx, n->s, n->e) : NULL; }
+
+static void g_prop(Gr *g, const char *name, const char *type, const char *dflt) {
+    LynVal *ps = lyn_obj_get(g->out, "props");
+    for (size_t i = 0; i < lyn_arr_len(ps); i++) {
+        LynVal *p = lyn_arr_get(ps, i);
+        if (strcmp(lyn_obj_get_str(p, "name", ""), name) != 0) continue;
+        if (!*lyn_obj_get_str(p, "type", "") && *type) lyn_obj_set_str(p, "type", type);
+        if (lyn_obj_get(p, "default")->type == LYN_NULL && dflt) lyn_obj_set_str(p, "default", dflt);
+        return;
+    }
+    LynVal *p = lyn_obj();
+    lyn_obj_set_str(p, "name", name);
+    lyn_obj_set_str(p, "type", type);
+    lyn_obj_set_bool(p, "required", false);
+    lyn_obj_set(p, "default", dflt ? lyn_str(dflt) : lyn_null());
+    lyn_arr_push(ps, p);
+}
+
+static void g_server(Gr *g, const char *key, bool write) {
+    LynVal *list = lyn_obj_get(g->out, "server");
+    const char *access = write ? "write" : "read";
+    for (size_t i = 0; i < lyn_arr_len(list); i++) {
+        const LynVal *x = lyn_arr_get(list, i);
+        if (strcmp(lyn_obj_get_str(x, "key", ""), key) == 0 && strcmp(lyn_obj_get_str(x, "access", ""), access) == 0) return;
+    }
+    LynVal *x = lyn_obj();
+    lyn_obj_set_str(x, "key", key);
+    lyn_obj_set_str(x, "access", access);
+    lyn_arr_push(list, x);
+}
+
+/* The prop helpers of lyn_runtime.h and the type each gives */
+static const char *g_prop_type(const char *f) {
+    static const char *const H[][2] = {{"lyn_prop", "LynVal *"}, {"lyn_prop_str", "const char *"}, {"lyn_prop_int", "int64_t"}, {"lyn_prop_bool", "bool"}, {NULL, NULL}};
+    for (int i = 0; H[i][0]; i++) if (strcmp(H[i][0], f) == 0) return H[i][1];
+    return NULL;
+}
+
+static void g_walk(Gr *g, Nd *n, const Nd *up) {
+    if (!n) return;
+    switch (n->k) {
+        case N_JSX:
+            if (!g->writes_only && n->str && isupper((unsigned char)n->str[0])) {
+                LynDecl *d = lyn_find_decl(g->cx->m, n->str, true, n->s, true);
+                LynVal *r = lyn_obj(), *ps = lyn_arr();
+                for (int i = 0; i < n->nattr; i++) lyn_arr_push(ps, lyn_str(n->attr[i]->str));
+                if (n->n) lyn_arr_push(ps, lyn_str("children"));
+                lyn_obj_set(r, "component", d && d->kind == D_COMP ? lyn_str(d->qname) : lyn_null());
+                lyn_obj_set_str(r, "tag", n->str);
+                lyn_obj_set(r, "props", ps);
+                lyn_obj_set_int(r, "line", lyn_src_line(&g->cx->m->src, n->s));
+                lyn_arr_push(lyn_obj_get(g->out, "renders"), r);
+            }
+            break;
+        case N_ASSIGN: case N_PRE: case N_POST: case N_DELETE: {
+            const Nd *to = n->a;
+            while (to && (to->k == N_MEMBER || to->k == N_INDEX)) to = to->a;
+            if (to && to->k == N_ID) lyn_obj_set_bool(lyn_obj_get(g->out, "assigned"), to->str, true);
+            break;
+        }
+        case N_MEMBER:
+            if (!g->writes_only && g->props && n->a && n->a->k == N_ID && strcmp(n->a->str, g->props) == 0)
+                g_prop(g, n->str, "", up && up->k == N_NULLISH && up->a == n ? g_text(g, up->b) : NULL);
+            break;
+        case N_INDEX:
+            if (!g->writes_only && g->props && n->a && n->a->k == N_ID && strcmp(n->a->str, g->props) == 0 && n->b && n->b->k == N_STR)
+                g_prop(g, n->b->str, "", up && up->k == N_NULLISH && up->a == n ? g_text(g, up->b) : NULL);
+            break;
+        case N_CALL:
+            if (!g->writes_only && n->a && n->a->k == N_ID) {
+                const char *f = n->a->str, *type = g_prop_type(f);
+                if (type && g->props && n->n >= 2 && n->v[0]->k == N_ID && strcmp(n->v[0]->str, g->props) == 0 && n->v[1]->k == N_STR)
+                    g_prop(g, n->v[1]->str, type, n->n > 2 ? g_text(g, n->v[2]) : NULL);
+                else if ((strcmp(f, "context_get_val") == 0 || strcmp(f, "context_set_val") == 0) && n->n >= 1 && n->v[0]->k == N_STR)
+                    g_server(g, n->v[0]->str, f[8] == 's');
+            }
+            break;
+        default: break;
+    }
+    g_walk(g, n->a, n); g_walk(g, n->b, n); g_walk(g, n->c, n); g_walk(g, n->d, n);
+    for (int i = 0; i < n->n; i++) g_walk(g, n->v[i], n);
+    for (int i = 0; i < n->nattr; i++) g_walk(g, n->attr[i], n);
+}
+
+/* Text in quotes at [s, e), or NULL */
+static const char *g_literal(Cx *cx, size_t s, size_t e) {
+    if (s >= e || cx->t[s] != '"' || lyn_c_skip(cx->t, s, e) != e) return NULL;
+    LynParser p = {.src = &cx->m->src, .pos = s, .end = e, .quiet = true};
+    Nd *x = lyn_parse_whole_expr(&p);
+    return x && x->k == N_STR ? x->str : NULL;
+}
+
+/* The C between the markup: calls of the prop helpers and of context_get_val / context_set_val. The markup is read
+ * by the parser of the compiler and walked. false: some markup can't be read (the parser has said why). */
+static bool g_scan(Gr *g, size_t s, size_t e, LynVal *errors) {
+    Cx *cx = g->cx;
+    const char *t = cx->t;
+    size_t i = s;
+    while (i < e) {
+        if (t[i] == '<' && lyn_starts_markup(t, i, e, s)) {
+            LynParser p = {.src = &cx->m->src, .pos = i, .end = e, .quiet = true};
+            Nd *n = lyn_parse_markup(&p);
+            if (!n) {
+                LynVal *was = cx->m->src.errors;
+                cx->m->src.errors = errors;
+                LynParser q = {.src = &cx->m->src, .pos = i, .end = e};
+                lyn_parse_markup(&q);
+                cx->m->src.errors = was;
+                return false;
+            }
+            g_walk(g, n, NULL);
+            i = p.pos;
+            continue;
+        }
+        size_t j = lyn_c_skip(t, i, e);
+        if (j != i) { i = j; continue; }
+        if (lyn_word_char(t[i]) && (i == s || !lyn_word_char(t[i - 1])) && !isdigit((unsigned char)t[i])) {
+            size_t we = word_end(t, i, e), o = lyn_c_space(t, we, e);
+            const char *w = cut(cx, i, we), *type = g_prop_type(w);
+            bool server = strcmp(w, "context_get_val") == 0 || strcmp(w, "context_set_val") == 0;
+            if ((type || server) && o < e && t[o] == '(') {
+                size_t c = lyn_c_match(t, o, e), a[3][2];
+                int na = c < e ? split_args(cx, o + 1, c, a, 3) : 0;
+                if (server && na >= 1) { const char *k = g_literal(cx, a[0][0], a[0][1]); if (k) g_server(g, k, w[8] == 's'); }
+                if (type && g->props && na >= 2 && strcmp(cut(cx, a[0][0], a[0][1]), g->props) == 0) {
+                    const char *k = g_literal(cx, a[1][0], a[1][1]);
+                    if (k) g_prop(g, k, type, na > 2 ? cut(cx, a[2][0], a[2][1]) : NULL);
+                }
+            }
+            i = we;
+            continue;
+        }
+        i++;
+    }
+    return true;
+}
+
+/* context(...) of the component, and the fn whose changes count as writes */
+static void g_statements(Gr *g, Stmt *x) {
+    if (!x) return;
+    if (x->k == ST_HOOK && strcmp(x->op, "context") == 0 && x->var) {
+        size_t a[4][2];
+        int n = split_args(g->cx, x->xs, x->xe, a, 4);
+        const char *key = n > 0 ? g_literal(g->cx, a[0][0], a[0][1]) : NULL;
+        if (key) {
+            LynVal *h = lyn_obj();
+            lyn_obj_set_str(h, "key", key);
+            lyn_obj_set_str(h, "variable", x->var->name);
+            lyn_obj_set(h, "default", n > 1 ? lyn_str(cut(g->cx, a[1][0], a[1][1])) : lyn_null());
+            lyn_arr_push(lyn_obj_get(g->out, "hooks"), h);
+        }
+    }
+    if (x->k == ST_FN && x->fn) { g->writes_only = true; g_walk(g, x->fn, NULL); g->writes_only = false; }
+    g_statements(g, x->a); g_statements(g, x->b);
+    for (int i = 0; i < x->n; i++) g_statements(g, x->v[i]);
+}
+
+LynVal *lyn_component_graph(LynModule *m, LynDecl *d, LynVal *errors) {
+    LynBuf c, dj;
+    lynbuf_init(&c); lynbuf_init(&dj);
+    Cx cxs = {.m = m, .decl = d, .mem = m->src.mem, .t = m->src.text, .c = &c, .d = &dj, .buf = "(&__rt->b)", .hctx = lyn_obj()};
+    Cx *cx = &cxs;
+    Gr g = {.cx = cx, .out = lyn_obj()};
+    static const char *const LISTS[] = {"props", "renders", "hooks", "server", NULL};
+    for (int i = 0; LISTS[i]; i++) lyn_obj_set(g.out, LISTS[i], lyn_arr());
+    lyn_obj_set(g.out, "assigned", lyn_obj());
+    bool children = strstr(cut(cx, d->body, d->e), "{children}") != NULL;
+    Scope *sc = NULL;
+    for (int i = 0; i < d->proto.nparams; i++) {
+        const LynParam *p = &d->proto.params[i];
+        if (strstr(p->type, "char")) children = true;
+        else if (strstr(p->type, "LynVal") && !g.props) g.props = p->name;
+        sc = bind(cx, sc, new_var(cx, p->name, V_SERVER, d->name_at));
+    }
+    g_scan(&g, d->body + 1, d->e > d->body + 1 ? d->e - 1 : d->body + 1, errors);
+    /* The statements, for context(...) and fn: what they report is for lync check, not for the graph */
+    LynVal *was = m->src.errors, *quiet = lyn_arr();
+    m->src.errors = quiet;
+    size_t i = d->body + 1;
+    Stmt *body = statements(cx, &i, d->e - 1, &sc);
+    m->src.errors = was;
+    lyn_free(quiet);
+    g_statements(&g, body);
+    if (children) g_prop(&g, "children", "const char *", NULL);
+    lyn_free(cx->hctx);
+    lynbuf_free(&c); lynbuf_free(&dj);
+    return g.out;
+}
+
+/* [key, read|write] of each context_get_val / context_set_val with a key in quotes, in C text */
+LynVal *lyn_server_context_uses(LynModule *m, size_t s, size_t e) {
+    LynBuf c, dj;
+    lynbuf_init(&c); lynbuf_init(&dj);
+    Cx cxs = {.m = m, .mem = m->src.mem, .t = m->src.text, .c = &c, .d = &dj, .hctx = lyn_obj()};
+    Gr g = {.cx = &cxs, .out = lyn_obj()};
+    lyn_obj_set(g.out, "server", lyn_arr());
+    lyn_obj_set(g.out, "props", lyn_arr());
+    lyn_obj_set(g.out, "renders", lyn_arr());
+    lyn_obj_set(g.out, "assigned", lyn_obj());
+    LynVal *quiet = lyn_arr();
+    g_scan(&g, s, e, quiet);
+    lyn_free(quiet);
+    LynVal *out = lyn_clone(lyn_obj_get(g.out, "server"));
+    lyn_free(g.out);
+    lyn_free(cxs.hctx);
+    lynbuf_free(&c); lynbuf_free(&dj);
+    return out;
+}

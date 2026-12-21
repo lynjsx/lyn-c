@@ -66,6 +66,11 @@ typedef struct {
 bool lyn_compile_component(LynModule *m, LynDecl *d, LynCompOut *out);
 /* Has the component state or events? Looks only at its text. */
 bool lyn_component_reacts(LynModule *m, const LynDecl *d);
+/* For the component graph of Studio: { props, renders, hooks: [{key, variable, default}], server: [{key, access}],
+ * assigned: {name: true} }. Markup that can't be read is reported into errors. */
+LynVal *lyn_component_graph(LynModule *m, LynDecl *d, LynVal *errors);
+/* [{key, access}] of context_get_val / context_set_val in [s, e) of the file */
+LynVal *lyn_server_context_uses(LynModule *m, size_t s, size_t e);
 
 const LynProto *lyn_find_proto(const LynProject *p, const char *name);
 /* The component or function a name means in this file; NULL: none (unless quiet an error is reported, with a hint) */
