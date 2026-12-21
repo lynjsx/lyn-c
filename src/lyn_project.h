@@ -14,6 +14,8 @@ void    lyn_app_free(LynApp *app);
 bool    lyn_app_build(const char *root_dir, LynVal **errors_out);
 void    lyn_source_files(const char *dir, LynVal *out_paths);
 void    lyn_c_helper_files(const char *dir, LynVal *out_paths);
+/* The component graph of Lyn Studio: { components, contexts, problems } (docs/studio.md) */
+LynVal *lyn_app_graph(const char *root_dir, const LynVal *config);
 bool    lyn_app_clear(const char *root_dir);          /* deletes .lyn-cache */
 bool    lyn_app_scaffold_new(const char *target_dir, char *err, size_t cap);
 

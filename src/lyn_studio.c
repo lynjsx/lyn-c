@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "lyn_http.h"
 #include "lyn_core.h"
+#include "lyn_project.h"
 #include "lyn_runtime_files.h"
 
 #include <ctype.h>
@@ -287,9 +288,20 @@ bool lyn_studio_handle(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
 
     /* 1. The page */
     if (strcmp(path, "/_lyn/studio") == 0 || strcmp(path, "/_lyn/studio/") == 0) {
-        const LynRuntimeFile *f = lyn_runtime_file("studio/index.html");
+        const LynRuntimeFile *f = lyn_runtime_file("studio/index.html"), *gv = lyn_runtime_file("studio/studio-graph.js");
         if (f) {
-            lyn_http_resp_set_body(resp, 200, "text/html; charset=utf-8", f->data, f->len);
+            /* The component graph view is one file shared by every Lyn port: it goes in before </body> */
+            const char *html = (const char *)f->data, *end = gv ? strstr(html, "</body>") : NULL;
+            LynBuf b; lynbuf_init(&b);
+            if (end) {
+                lynbuf_append(&b, html, (size_t)(end - html));
+                lynbuf_puts(&b, "<script>\n");
+                lynbuf_append(&b, (const char *)gv->data, gv->len);
+                lynbuf_puts(&b, "</script>\n");
+                lynbuf_append(&b, end, f->len - (size_t)(end - html));
+            } else lynbuf_append(&b, html, f->len);
+            lyn_http_resp_set_body(resp, 200, "text/html; charset=utf-8", b.data, b.len);
+            lynbuf_free(&b);
         } else {
             const char *fb = "<!doctype html><html><head><title>Lyn Studio</title></head><body><h1>Lyn Studio</h1></body></html>";
             lyn_http_resp_set_body(resp, 200, "text/html; charset=utf-8", fb, strlen(fb));
@@ -398,6 +410,14 @@ bool lyn_studio_handle(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
         lyn_obj_set(out, "endpoints", eps);
         lyn_obj_set(out, "serverFunctions", sfns);
         lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
+        return true;
+    }
+
+    /* Components, props, what renders what, and the contexts each component reads or writes */
+    if (strcmp(act, "graph") == 0) {
+        LynVal *g = app && app->root_dir ? lyn_app_graph(app->root_dir, app->config) : NULL;
+        if (!g) { g = lyn_obj(); lyn_obj_set(g, "components", lyn_arr()); lyn_obj_set(g, "contexts", lyn_arr()); lyn_obj_set(g, "problems", lyn_arr()); }
+        lyn_http_resp_set_json(resp, 200, g); lyn_free(g);
         return true;
     }
 

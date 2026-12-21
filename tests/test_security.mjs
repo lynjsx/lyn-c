@@ -200,7 +200,7 @@ try {
   const admin = (url, headers = {}, more = {}) => ask(s, url, { headers, ...more });
   same((await admin('/_lyn/admin')).status, 200, 'in development the console is open to this computer');
   const strangers = [['a foreign Host', { Host: 'evil.example' }], ['a Host that only begins right', { Host: '127.0.0.1.evil.example' }], ...CROSS, ['through a proxy', { 'X-Forwarded-For': '127.0.0.1' }]];
-  for (const url of ['/_lyn/admin', '/_lyn/admin/api/export.csv?table=users', '/_lyn/admin/api/schema', '/_lyn/admin/api/rbac', '/_lyn/admin/api/rbac/inspect?userId=1', '/_lyn/studio', '/_lyn/studio/api/db?table=users', '/_lyn/studio/api/db/rows?table=users', '/_lyn/studio/api/profiler', '/_lyn/studio/api/impersonation', '/_lyn/studio/api/overview', '/_lyn/hmr'])
+  for (const url of ['/_lyn/admin', '/_lyn/admin/api/export.csv?table=users', '/_lyn/admin/api/schema', '/_lyn/admin/api/rbac', '/_lyn/admin/api/rbac/inspect?userId=1', '/_lyn/studio', '/_lyn/studio/api/db?table=users', '/_lyn/studio/api/db/rows?table=users', '/_lyn/studio/api/profiler', '/_lyn/studio/api/impersonation', '/_lyn/studio/api/overview', '/_lyn/studio/api/graph', '/_lyn/hmr'])
     for (const [what, h] of strangers) same((await admin(url, h)).status, 403, `${url} with ${what}`);
   for (const [what, h] of strangers) {
     const r = await post(s, '/_lyn/admin/api/dev-login', { id: '1' }, { ...JSON_ADMIN, ...h });
@@ -289,7 +289,7 @@ check(weak.code !== 0 && /APP_KEY/.test(weak.out), 'nor with a short one', weak.
 const KEY = { ...PROD, APP_KEY: 'k'.repeat(48) };
 s = await serve(dir, PORT, { env: { ...KEY, LYN_ADMIN_TOKEN: TOKEN } });
 try {
-  for (const url of ['/_lyn/admin', '/_lyn/admin/api/schema', '/_lyn/admin/api/export.csv?table=users', '/_lyn/admin/api/rbac', '/_lyn/studio', '/_lyn/studio/api/db?table=users', '/_lyn/hmr']) same((await ask(s, url)).status, 403, `${url} in production`);
+  for (const url of ['/_lyn/admin', '/_lyn/admin/api/schema', '/_lyn/admin/api/export.csv?table=users', '/_lyn/admin/api/rbac', '/_lyn/studio', '/_lyn/studio/api/db?table=users', '/_lyn/studio/api/graph', '/_lyn/hmr']) same((await ask(s, url)).status, 403, `${url} in production`);
   for (const id of [undefined, '1']) { const r = await post(s, '/_lyn/admin/api/dev-login', { id }, JSON_ADMIN); same([r.status, r.cookie], [403, ''], 'dev-login in production'); }
   same((await ask(s, '/_lyn/admin', { headers: { 'X-Lyn-Admin-Token': TOKEN } })).status, 200, 'the token opens the console');
   for (const t of ['', TOKEN.slice(0, -1), TOKEN + 'x', TOKEN.toUpperCase()]) same((await ask(s, '/_lyn/admin', { headers: { 'X-Lyn-Admin-Token': t } })).status, 403, 'another token does not');
