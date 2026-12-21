@@ -581,6 +581,10 @@ LynVal *coop_savings_tx(const char *kind, const char *account_type, double amoun
     LynVal *m = coop_require_active();
     if (!m) return NULL;
     if (amount <= 0.0 || amount > 5000000.0) { lyn_throw(422, "Enter a valid positive amount."); return NULL; }
+    if (strcmp(account_type, "regularSavings") != 0 && strcmp(account_type, "shareCapital") != 0 &&
+        strcmp(account_type, "timeDeposit") != 0) {
+        lyn_throw(422, "Unknown account type."); return NULL;
+    }
     amount = round2(amount);
     int64_t mid = lyn_obj_get_int(m, "id", 0);
     double cbu = lyn_obj_get_double(m, "shareCapital", 0.0);
