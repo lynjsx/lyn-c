@@ -29,7 +29,13 @@ const wrong = {
   'a result without await': [P('    return <p onClick={() => { n = save(); }}>x</p>;', '// @Public\nLynVal *save(void) { return lyn_int(1); }\n'), /:7: .*write await save/],
   'too few values': [P('    return <p onClick={() => { save(1); }}>x</p>;', '// @Public\nLynVal *save(int a, int b) { return lyn_int(a + b); }\n'), /:7: save takes 2 values, and here is 1/],
   'a value of C that a handler changes': [P('    int c = 0;\n    return <p onClick={() => { c = 1; }}>{c}</p>;'), /:6: c can't change in the browser.*LynVal \*c = state/],
-  'state that C changes': [P('    n = lyn_int(2);\n    return <p>{n}</p>;'), /:5: n is state/],
+  'a context that C changes': [page('Index', '    LynVal *n = context("n", 1);\n    n = lyn_int(2);\n    return <p>{n}</p>;', H), /:5: n is state/],
+  'a live value that C changes': [page('Index', '    LynVal *n = live("n", 1);\n    n = lyn_int(2);\n    return <p>{n}</p>;', H), /:5: n is state/],
+  'state that the body and a handler change': [P('    LynVal *m = state(0);\n    m = n * 2;\n    return <p onClick={() => { m = 1; }}>{m}</p>;'), /:7: state variable "m" is computed in the component body and also changed in an event handler\. Change it in one place/],
+  'state that the body and a fn change': [P('    LynVal *m = state(0);\n    if (n > 1) m++;\n    fn go() { m += 1; }\n    return <p onClick={go}>{m}</p>;'), /:7: state variable "m" is computed in the component body and also/],
+  'state that a loop and a handler change': [P('    LynVal *m = state(0);\n    for (int i = 0; i < 2; i++) m = lyn_int(i);\n    return <p onClick={() => m++}>{m}</p>;'), /:7: state variable "m" is computed in the component body and also/],
+  'computed state with two first values': [P('    LynVal *m = state(0, 1);\n    m = n * 2;\n    return <p>{m}</p>;'), /:6: m is state/],
+  'computed state from a loop over state': [P('    LynVal *m = state(0);\n    for (int i = 0; i < lyn_as_int(n, 0); i++) m = lyn_int(i);\n    return <p>{m}</p>;'), /:7: m gets its value in a loop from n.*line 6/],
   'a loop over state': [P('    int sum = 0;\n    for (int i = 0; i < lyn_as_int(n, 0); i++) sum += i;\n    return <p>{sum}</p>;'), /:7: sum gets its value in a loop from n.*line 6/],
   'a loop under a condition on state': [P('    int sum = 0;\n    if (n > 1) { for (int i = 0; i < 3; i++) sum += i; }\n    return <p>{sum}</p>;'), /:7: sum gets its value under a condition that changes in the browser/],
   'a switch on state': [P('    const char *t = "";\n    switch (lyn_as_int(n, 0)) { case 1: t = "one"; break; default: t = "more"; }\n    return <p>{t}</p>;'), /:7: t gets its value/],
@@ -73,6 +79,7 @@ const right = {
   'ui/shop/b.lync': '// @Namespace("shop.b")\n' + page('Card', '    return <p>other</p>;', H),
   'ui/pages/use.lync': '// @Namespace("pages.use")\n// @Use("shop.a.Card")\n' + page('Use', '    return <div><Card /></div>;', H),
   'ui/pages/words.lync': P('    /* a { and a " and <p> in a comment */\n    const char *t = "a < b && c > d \\" {"; char q = \'"\'; int less = 1 < 2; (void)q; (void)less;\n    return <p title="it\'s {fine}">{t} it\'s 5 &gt; 4 {"{"}</p>;').replace('Index', 'Words'),
+  'ui/pages/computed.lync': P('    LynVal *m = state(0);\n    m = n * 2;\n    fn go(m) { m = m + 1; n = m; }\n    return <p onClick={() => { let m = 3; m = 4; go(m); }}>{m}</p>;').replace('Index', 'Computed'),
   'ui/pages/plain.lync': P('    int sum = 0;\n    for (int i = 0; i < 4; i++) { if (i == 2) continue; sum += i; }\n    switch (sum) { case 4: sum = 5; break; default: break; }\n    return <p onClick={() => { n = n + 1; }}>{sum} {n}</p>;').replace('Index', 'Plain'),
 };
 const dir = app('check-right', right);

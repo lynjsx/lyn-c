@@ -6,6 +6,8 @@
 |---|---|
 | `lync new <dir>` | a new app; a folder that exists is left alone |
 | `lync serve [dir] [--port N] [--host A]` | run it |
+| `lync serve --reuse` | the same; when this app's server already has the port, say so and end with status 0 |
+| `lync serve --debug` | run it for a debugger, see [Debug in VS Code](editors.md#debug-in-vs-code) |
 | `lync check [dir]` | report mistakes |
 | `lync build [dir]` | the same; what was compiled is in `.lyn-cache/` |
 | `lync list [dir] [--json]` | pages, endpoints, functions a browser can call, admin views |

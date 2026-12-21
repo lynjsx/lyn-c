@@ -32,7 +32,9 @@ LynVal *order_tickets(int quantity) {
 ```
 
 Before `return` stands C. In { } in markup and in handlers stands JavaScript. A `LynVal *` made with state(), context() or live()
-changes in handlers only, with `=`; give lists and objects a new one: `items = [...items, x]`.
+changes in handlers, with `=`; give lists and objects a new one: `items = [...items, x]`. state() that the C above return assigns
+(`LynVal *level = state("low"); if (count > 2) level = "high";`) is worked out again in the browser when what it reads changes; a
+handler can't change it too. C never assigns context() or live() values.
 `if (...) return <a/>;`, sums, strcmp, lyn_as_int and lyn_fmt on state follow it in the browser; loops, switch and other C
 functions can't. Events: onClick, onInput, onChange, onSubmit, onKeyDown; `class`, not className.
 
@@ -93,5 +95,7 @@ usual methods of text and lists. In handlers also everything the browser has, na
 ## Commands
 
 lync new|serve|check|list|compile|migrate|queue:work|queue:stats|schedule:list|ui:list|ui:add|clear|lsp
+`serve --reuse` ends with status 0 when this app's server already has the port. `lync new` writes .vscode/ with breakpoints in
+handlers (development pages carry a source map, production pages none) and in C (`serve --debug`, port 8090). See docs/editors.md.
 
 More: docs/README.md

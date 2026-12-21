@@ -98,6 +98,22 @@ LynNode Counter(void) {
 
 A loop, a `switch` or a function that only C knows can't follow the state. `lync check` says so, with the line.
 
+State that the component itself gives a value, above `return`, is worked out like that too:
+
+```c
+LynNode Level(void) {
+    LynVal *count = state(0);
+    LynVal *level = state("low");
+    if (count > 2) { level = "high"; } else { level = "low"; }
+    return <p>{level} <button onClick={() => { count = count + 1; }}>{count}</button></p>;
+}
+```
+
+`level` starts with `"low"` and follows `count`, as `const char *level = "low";` would. When nothing it reads is state, the
+server works it out once and it stays as it is. A handler can't change it as well: the next change of `count` would overwrite
+that. `lync check` says `state variable "level" is computed in the component body and also changed in an event handler`. Let
+handlers change one value, and work out a second one from it.
+
 ## Functions for handlers
 
 `fn` makes a function that runs in the browser:
@@ -133,6 +149,7 @@ These are errors when compiling, with the line:
 
 - a component inside a part that the browser draws, or with changing values for a component that the server draws
 - a function of C in markup on a value that follows the state
-- changing state in C: it changes in handlers
+- changing a `context(...)` or `live(...)` value in C: it changes in handlers
+- changing the same state in C and in a handler
 - `state(...)` inside an expression or under a condition on other state
 - a handler given to a component: put the handler inside it

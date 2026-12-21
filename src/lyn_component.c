@@ -3,6 +3,7 @@
  * The body is C. It is read as a list of statements; what follows the state of the component is worked out twice:
  * on the server for the page, and in the browser by a function D that does the same again after every change.
  *   - A variable that gets its value from state, or under a condition on state, is "derived": D makes it.
+ *   - State that the body itself gives a value is a variable like that, too: state(x) is its first value then.
  *   - A condition that reads no state is decided on the server. The browser gets the answer ($c1), not the parts.
  *   - A condition on state can go both ways later, so both ways run on the server, to collect what the browser
  *     needs for them ("captures"); only the one that counts now draws.
@@ -29,14 +30,14 @@ typedef struct Var {
     size_t      pos;
     int         depth;          /* conditions on state around its declaration */
     int         level;          /* V_LOCAL: which arrow function */
-    bool        node, is_bool, is_int, multi, ctx, live, konst;
+    bool        node, is_bool, is_int, multi, ctx, live, konst, computed /* state(x) that the body changes */;
     const char *key;            /* name of a context */
     bool        bad;            /* browser code can't have its value */
     size_t      bad_at;
     const char *bad_why;
     Nd         *from;           /* V_LOCAL: the list its value comes from, and the way to it */
     const char *seg;
-    Stmt       *st;             /* V_FN */
+    Stmt       *st;             /* V_FN, and state: its declaration */
     int         seen;
     bool        async_;
 } Var;
@@ -305,6 +306,7 @@ static bool declaration(Cx *cx, size_t i, size_t semi, Stmt *list, Scope **sc) {
                 st->op = HOOK[h];
                 st->xs = o + 1; st->xe = c;
                 v->kind = V_STATE;
+                v->st = st;
                 v->ctx = h == 1; v->live = h == 2;
                 if (!strstr(v->type, "LynVal") || stars != 1) err(cx, name_s, "STATE", "What follows the state is a LynVal *: write LynVal *%s = %s(...);", v->name, HOOK[h]);
             }
@@ -324,6 +326,15 @@ static bool declaration(Cx *cx, size_t i, size_t semi, Stmt *list, Scope **sc) {
         if (comma >= semi) return true;
         ds = comma + 1;
     }
+}
+
+/* The body gives this state a value: from here on it is a variable, and what stands in state(...) is its first value */
+static void compute(Cx *cx, Var *v) {
+    if (v->kind != V_STATE || v->ctx || v->live) return;
+    size_t x = lyn_c_space(cx->t, v->st->xs, v->st->xe);
+    if (x >= v->st->xe || until(cx, x, v->st->xe, ",") < v->st->xe) return; /* not one value: emit_hook says so */
+    v->kind = V_SERVER; v->computed = v->multi = true;
+    v->st->k = ST_DECL; v->st->op = "";
 }
 
 static Stmt *statement(Cx *cx, size_t *ip, size_t e, Stmt *list, Scope **sc) {
@@ -434,6 +445,7 @@ static Stmt *statement(Cx *cx, size_t *ip, size_t e, Stmt *list, Scope **sc) {
     bool pre = (t[i] == '+' && t[i + 1] == '+') || (t[i] == '-' && t[i + 1] == '-');
     size_t n = pre ? lyn_c_space(t, i + 2, semi) : i, ne = word_end(t, n, semi), o = lyn_c_space(t, ne, semi);
     Var *v = ne > n ? lookup(*sc, cut(cx, n, ne)) : NULL;
+    if (v && (pre ? o >= semi : o < semi && (t[o] == '=' ? t[o + 1] != '=' : strchr("+-", t[o]) ? t[o + 1] == t[o] || t[o + 1] == '=' : strchr("*/%", t[o]) && t[o + 1] == '='))) compute(cx, v);
     if (v && v->kind == V_SERVER) {
         static const char *const OPS[] = {"+=", "-=", "*=", "/=", "%=", "++", "--", NULL};
         Stmt *st = new_st(cx, ST_ASSIGN, i, *sc);
@@ -540,6 +552,18 @@ static bool g_changes(Cx *cx, size_t s, size_t e) { /* is the name at [s, e) giv
     while (j && isspace((unsigned char)t[j - 1])) j--;
     if (j >= 2 && ((t[j - 1] == '+' && t[j - 2] == '+') || (t[j - 1] == '-' && t[j - 2] == '-'))) return true;
     return j >= 1 && t[j - 1] == '&' && (j < 2 || t[j - 2] != '&');
+}
+
+static void compute_changed(Cx *cx, Var *v, size_t s, size_t e) {
+    size_t i = s;
+    while (i && isspace((unsigned char)cx->t[i - 1])) i--;
+    if (v->kind == V_STATE && g_changes(cx, s, e) && !(i && cx->t[i - 1] == '&')) compute(cx, v);
+}
+static void loops(Cx *cx, Stmt *x) { /* state that a loop or switch of C gives a value */
+    if (!x) return;
+    if (x->k == ST_RAW && !x->var) { Seek k = {.cx = cx, .sc = x->sc, .each = compute_changed}; seek(&k, x->s, x->e); }
+    loops(cx, x->a); loops(cx, x->b);
+    for (int i = 0; i < x->n; i++) loops(cx, x->v[i]);
 }
 
 static const char *g_why;
@@ -816,9 +840,26 @@ static bool holds_markup(Cx *cx, size_t s, size_t e) {
     }
     return false;
 }
-static void see_node(Cx *cx, Var *v, size_t s, size_t e) { (void)cx; (void)s; (void)e; if (v->node) g_at = 1; }
+static void see_computed(Cx *cx, Var *v, size_t s, size_t e) { (void)cx; (void)s; (void)e; if (v->computed) g_at = 1; }
+static bool reads_computed(Cx *cx, const Scope *sc, size_t s, size_t e) {
+    g_at = 0;
+    Seek k = {.cx = cx, .sc = sc, .each = see_computed};
+    seek(&k, s, e);
+    return g_at != 0;
+}
+static void see_node(Cx *cx, Var *v, size_t s, size_t e) { (void)cx; (void)s; (void)e; if (v->node || v->computed) g_at = 1; }
 
+static Nd *cexpr_of(Cx *cx, size_t s, size_t e, Scope *sc);
 static Nd *cexpr(Cx *cx, size_t s, size_t e, Scope *sc) {
+    const char *why = cx->why;
+    Nd *n = cexpr_of(cx, s, e, sc);
+    if (n || cx->failed || why || !reads_computed(cx, sc, s, e) || follows(cx, sc, s, e) || holds_markup(cx, s, e)) return n;
+    cx->why = NULL; /* nothing in it follows the state: C works it out */
+    shrink(cx, &s, &e);
+    return s < e ? leaf(cx, s, e, sc) : NULL;
+}
+
+static Nd *cexpr_of(Cx *cx, size_t s, size_t e, Scope *sc) {
     const char *t = cx->t;
     shrink(cx, &s, &e);
     if (s >= e) return cant(cx, s, "Here a value is missing");
@@ -1047,6 +1088,8 @@ static bool server_call(Res *r, Nd *n, const char *name, bool awaited) {
     return true;
 }
 
+#define BOTH "state variable \"%s\" is computed in the component body and also changed in an event handler. Change it in one place: compute it in the body, or let handlers change it and compute a second variable from it"
+
 static void res_id(Res *r, Nd *n) {
     Cx *cx = r->cx;
     Var *v = lookup(r->sc, n->str);
@@ -1191,6 +1234,13 @@ static void res_call(Res *r, Nd *n, bool awaited) {
         return;
     }
     if (!r->handler) { err(cx, n->s, "CALL", "This can't be called in markup"); return; }
+    static const char *const CHANGE[] = {"push", "unshift", "pop", "shift", "splice", "sort", "reverse", NULL};
+    if (f->k == N_MEMBER && has(CHANGE, f->str)) {
+        Nd *o = f->a;
+        while (o->k == N_MEMBER || o->k == N_INDEX) o = o->a;
+        Var *c = o->k == N_ID ? lookup(r->sc, o->str) : NULL;
+        if (c && c->computed) { err(cx, o->s, "STATE", BOTH, c->name); return; }
+    }
     res(r, f);
     take_fl(n, f);
     for (int i = 0; i < n->n; i++) {
@@ -1250,6 +1300,7 @@ static void res(Res *r, Nd *n) {
             if (to->k == N_ID) {
                 Var *v = lookup(r->sc, to->str);
                 if (!v && !has(BROWSER, to->str)) { err(cx, to->s, "NAME", "There is no %s here. A value that changes is LynVal *%s = state(...);", to->str, to->str); return; }
+                if (v && v->computed) { err(cx, to->s, "STATE", BOTH, v->name); return; }
                 if (v && v->kind != V_STATE && v->kind != V_LOCAL) {
                     err(cx, to->s, "STATE", v->kind == V_DERIVED ? "%s follows the state by itself: change the state it comes from" : "%s can't change in the browser. For that it has to be state: LynVal *%s = state(...);", v->name, v->name);
                     return;
@@ -1763,6 +1814,11 @@ static void cap_cond(Cx *cx, Nd *n, const char *bag, const char **t, const char 
 static void js(Cx *cx, Nd *n, LynBuf *b);
 static void js_cond(Cx *cx, Nd *n, LynBuf *b);
 
+/* Marks for the source map, see lyn_sourcemap.h. A statement of a handler starts a line of its own in the code for
+ * debugging: on a line that also runs when the page loads, a breakpoint would stop there. */
+static void mark(LynBuf *b, size_t pos) { lynbuf_appendf(b, "\x01%zu\x02", pos); }
+static void mark_end(LynBuf *b) { lynbuf_puts(b, "\x01\x02"); }
+
 static void js_args(Cx *cx, Nd *n, int from, LynBuf *b) {
     for (int i = from; i < n->n; i++) {
         if (i > from) lynbuf_putc(b, ',');
@@ -1777,6 +1833,7 @@ static void js_arrow(Cx *cx, Nd *n, LynBuf *b) {
     lynbuf_puts(b, ")=>");
     if (n->b) { js(cx, n->b, b); return; }
     bool o = n->a->k == N_OBJ;
+    if (cx->in_handler) mark(b, n->a->s);
     if (o) lynbuf_putc(b, '(');
     js(cx, n->a, b);
     if (o) lynbuf_putc(b, ')');
@@ -1795,7 +1852,8 @@ static void js_event(Cx *cx, Nd *f, LynBuf *b) {
     bool aw = ((f->a ? f->a->fl : 0) | (f->b ? f->b->fl : 0)) & F_AWAIT;
     lynbuf_appendf(b, "%sfunction($s,$p%s%s){", aw || f->async_ ? "async " : "", f->n ? "," : "", f->n ? ((Var *)f->v[0]->var)->js : "");
     if (f->b) for (int i = 0; i < f->b->n; i++) js(cx, f->b->v[i], b);
-    else { js(cx, f->a, b); lynbuf_putc(b, ';'); }
+    else { mark(b, f->a->s); js(cx, f->a, b); lynbuf_putc(b, ';'); }
+    mark_end(b);
     lynbuf_putc(b, '}');
     cx->in_handler = h;
 }
@@ -1849,8 +1907,14 @@ static void js_show(Cx *cx, Nd *n, LynBuf *b) {
     lynbuf_putc(b, ')');
 }
 
+static void js_of(Cx *cx, Nd *n, LynBuf *b);
 static void js(Cx *cx, Nd *n, LynBuf *b) {
     if (!n || cx->failed) return;
+    if (cx->in_handler && (n->k == S_VAR || n->k == S_EXPR || n->k == S_IF || n->k == S_FOR || n->k == S_FOROF || n->k == S_WHILE || n->k == S_DO || n->k == S_RETURN
+        || n->k == S_BREAK || n->k == S_CONTINUE || n->k == S_THROW || n->k == S_SWITCH)) mark(b, n->s);
+    js_of(cx, n, b);
+}
+static void js_of(Cx *cx, Nd *n, LynBuf *b) {
     if (n->k < N_JSX && n->k != N_ARROW && sent(n)) { lynbuf_appendf(b, "$p.%s", key_of(cx, n)); return; }
     static const char *const UN[] = {"!", "-", "+", "typeof ", "void ", "delete ", "await "};
     bool h = cx->in_handler;
@@ -1953,7 +2017,7 @@ static void js(Cx *cx, Nd *n, LynBuf *b) {
         case S_IF: lynbuf_puts(b, "if("); js_cond(cx, n->a, b); lynbuf_putc(b, ')'); js_stmt(cx, n->b, b); if (n->c) { lynbuf_puts(b, "else"); js_stmt(cx, n->c, b); } return;
         case S_FOR:
             lynbuf_puts(b, "for(");
-            js(cx, n->a, b); /* with its ; */
+            if (n->a) js_of(cx, n->a, b); /* with its ; */
             if (n->b) js(cx, n->b, b);
             lynbuf_putc(b, ';');
             if (n->c) js(cx, n->c, b);
@@ -2215,12 +2279,44 @@ static const char *node_html(Cx *cx, Nd *x) {
     return fm(cx, "lyn_pstr(lynbuf_steal(&%s))", b);
 }
 
+/* Like LYN_V, and the sums of state instead of those of pointers */
+static const char *computed_c(Cx *cx, Stmt *x) {
+    const char *one = x->has_x ? fm(cx, "LYN_V(%s)", cut(cx, x->xs, x->xe)) : "lyn_v_int(1)";
+    return !*x->op || *x->op == '=' ? one : fm(cx, "lyn_js_op(\"%c\",%s,%s)", *x->op, x->var->name, one);
+}
+
+/* A value that only the server works out, from or for state that the body changes. False: it is plain C */
+static bool put_computed(Cx *cx, Stmt *x) {
+    Var *v = x->var;
+    bool decl = x->k == ST_DECL;
+    if (v->node || (!v->computed && !(x->has_x && reads_computed(cx, x->sc, x->xs, x->xe)))) return false;
+    Nd *n = x->has_x ? flow_expr(cx, x->xs, x->xe, x->sc, NULL) : mk_num(cx, x->s, x->e, 1);
+    if (!n) return true;
+    if (!v->computed && (n->k == N_SERVER || !to_type(cx, v, "x"))) return false;
+    if (*x->op && *x->op != '=') {
+        Nd *self = lyn_nd(cx->mem, N_ID, x->s, x->e);
+        self->str = v->name; self->var = v;
+        n = mk(cx, N_BIN, x->s, x->e, fm(cx, "%c", *x->op), self, n);
+    }
+    n = as_declared(cx, v, n);
+    line(cx, x->s);
+    if (decl) OUT("%s %s=0;(void)%s;", x->type, v->name, v->name);
+    OUT("{");
+    const char *r = val(cx, n);
+    line(cx, x->s);
+    OUT("%s=%s;}", v->name, to_type(cx, v, r));
+    return true;
+}
+
 static void put_value(Cx *cx, Stmt *x, Flow *fl) {
     Var *v = x->var;
     bool decl = x->k == ST_DECL;
     bool soft = false;
     const char *on = active(cx, fl);
+    if (decl && v->computed && x->depth) { err(cx, x->s, "STATE", "%s = state(...) can't stand under a condition on state", v->name); return; }
     if (v->kind != V_DERIVED) {
+        if (!v->bad && put_computed(cx, x)) return;
+        if (cx->failed) return;
         bool mark = v->node && x->has_x && holds_markup(cx, x->xs, x->xe);
         if (mark) {
             Nd *n = flow_expr(cx, x->xs, x->xe, x->sc, NULL);
@@ -2232,14 +2328,17 @@ static void put_value(Cx *cx, Stmt *x, Flow *fl) {
             return;
         }
         line(cx, x->s);
-        if (decl) OUT("%s %s%s%s;(void)%s;", x->type, v->name, x->has_x ? " = " : "", x->has_x ? cut(cx, x->xs, x->xe) : "", v->name);
+        if (v->computed) { if (decl) OUT("%s %s=%s;(void)%s;", x->type, v->name, computed_c(cx, x), v->name); else OUT("if(%s){%s=%s;}", on, v->name, computed_c(cx, x)); }
+        else if (decl) OUT("%s %s%s%s;(void)%s;", x->type, v->name, x->has_x ? " = " : "", x->has_x ? cut(cx, x->xs, x->xe) : "", v->name);
         else if (v->bad && x->depth > v->depth) OUT("if(%s){%s}", on, cut(cx, x->s, x->e));
         else OUT("%s", cut(cx, x->s, x->e));
         return;
     }
     if (v->bad) { /* its value can't follow; that is an error only where browser code reads it */
         line(cx, x->s);
-        if (decl) OUT("%s %s%s%s;(void)%s;bool %s__y=1,%s__n=1;int %s__b=0;(void)%s__y;(void)%s__n;(void)%s__b;", x->type, v->name, x->has_x ? " = " : "", x->has_x ? cut(cx, x->xs, x->xe) : "", v->name, v->name, v->name, v->name, v->name, v->name, v->name);
+        if (v->computed && decl) OUT("%s %s=%s;bool %s__y=1,%s__n=1;int %s__b=0;(void)%s__y;(void)%s__n;(void)%s__b;", x->type, v->name, computed_c(cx, x), v->name, v->name, v->name, v->name, v->name, v->name);
+        else if (v->computed) OUT("if(%s){%s=%s;}", on, v->name, computed_c(cx, x));
+        else if (decl) OUT("%s %s%s%s;(void)%s;bool %s__y=1,%s__n=1;int %s__b=0;(void)%s__y;(void)%s__n;(void)%s__b;", x->type, v->name, x->has_x ? " = " : "", x->has_x ? cut(cx, x->xs, x->xe) : "", v->name, v->name, v->name, v->name, v->name, v->name, v->name);
         else OUT("if(%s){%s}", on, cut(cx, x->s, x->e));
         return;
     }
@@ -2288,6 +2387,7 @@ static void put_value(Cx *cx, Stmt *x, Flow *fl) {
     OUT("}");
     bool d = cx->in_d;
     cx->in_d = true;
+    mark(cx->d, x->s);
     lynbuf_appendf(cx->d, "$d.%s=", v->js);
     if (v->node) js_show(cx, n, cx->d); else js(cx, n, cx->d);
     lynbuf_puts(cx->d, ";\n");
@@ -2463,15 +2563,17 @@ static void emit_raw(Cx *cx, Stmt *x, Flow *fl) {
 static void emit_page(Cx *cx, Stmt *x, Flow *fl) {
     static const char *const K[] = {"title", "head", "redirect"};
     int k = page_kind(x->op);
-    if (!cx->page_any[k]) { line(cx, x->s); OUT("%s", cut(cx, x->s, x->e)); return; }
+    if (!cx->page_any[k] && !reads_computed(cx, x->sc, x->xs, x->xe)) { line(cx, x->s); OUT("%s", cut(cx, x->s, x->e)); return; }
     Nd *n = flow_expr(cx, x->xs, x->xe, x->sc, NULL);
     if (!n) return;
+    if (!cx->page_any[k]) { OUT("{"); const char *v = val(cx, n); line(cx, x->s); OUT("%s(lyn_js_html(%s));}", x->op, v); return; }
     OUT("{");
     cap(cx, n, "*", "0");
     const char *on = active(cx, fl);
     OUT("if(%s){", on);
     const char *v = val(cx, n);
     OUT("%s(lyn_js_html(%s));}lyn_rt_mark(__rt);}", x->op, v);
+    mark(cx->d, x->s);
     lynbuf_appendf(cx->d, "$d.$%s%s", K[k], k == 1 ? "+=$c.t(" : "=");
     js(cx, n, cx->d);
     lynbuf_puts(cx->d, k == 1 ? ");\n" : ";\n");
@@ -2560,6 +2662,7 @@ static void emit_fn(Cx *cx, Stmt *x) {
         for (int i = 0; i < f->n; i++) lynbuf_appendf(&cx->fns, ",%s", ((Var *)f->v[i]->var)->js);
         lynbuf_puts(&cx->fns, "){");
         for (int i = 0; i < f->b->n; i++) js(cx, f->b->v[i], &cx->fns);
+        mark_end(&cx->fns);
         lynbuf_puts(&cx->fns, "}\n");
         cx->in_handler = h;
     }
@@ -2598,7 +2701,7 @@ static void emit_if(Cx *cx, Stmt *x, Flow *fl, const char *reach) {
     in.reach = reach;
     if (pure(c) || c->k == N_SERVER) {
         const char *q = tmp(cx);
-        bool c_text = c->k == N_SERVER || c->k == N_ID;
+        bool c_text = c->k == N_SERVER || (c->k == N_ID && !(c->var && ((Var *)c->var)->computed));
         if (c_text) { line(cx, x->xs); OUT("bool %s=(%s)?1:0;", q, cut(cx, x->xs, x->xe)); }
         else { OUT("bool %s;{", q); const char *v = val(cx, c); OUT("%s=lyn_js_true(%s);}", q, v); }
         OUT("if(%s){", q);
@@ -2655,6 +2758,7 @@ static void emit_if(Cx *cx, Stmt *x, Flow *fl, const char *reach) {
     if (da.len || db.len) {
         bool in_d = cx->in_d;
         cx->in_d = true;
+        mark(d, x->s);
         lynbuf_puts(d, "if(");
         js_cond(cx, c, d);
         lynbuf_appendf(d, "){%s}", da.data ? da.data : "");
@@ -2742,6 +2846,7 @@ bool lyn_compile_component(LynModule *m, LynDecl *d, LynCompOut *out) {
     size_t i = d->body + 1;
     Stmt *body = cx->failed ? NULL : statements(cx, &i, d->e - 1, &sc);
     if (!cx->failed) {
+        loops(cx, body);
         while (spread(cx, body, 0)) { }
         raws(cx, body);
         while (spread(cx, body, 0)) { }
