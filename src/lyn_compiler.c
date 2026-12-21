@@ -1086,6 +1086,167 @@ LynCompileResult **lyn_compile_files(const char *root, const char *const *paths,
     return compile_all(root, paths, sources, n, helpers, nh, false);
 }
 
+/* ================= The component graph of Studio ================= */
+
+static const char *shown(const char *root, const char *path) {
+    size_t n = root ? strlen(root) : 0;
+    while (n > 1 && root[n - 1] == '/') n--;
+    return n && strncmp(path, root, n) == 0 && path[n] == '/' ? path + n + 1 : path;
+}
+
+static void graph_use(LynVal *contexts, const char *kind, const char *key, const char *who, bool write, const LynVal *dflt) {
+    char id[600];
+    snprintf(id, sizeof(id), "%s:%s", kind, key);
+    LynVal *x = lyn_obj_get(contexts, id);
+    if (!x) {
+        x = lyn_obj();
+        lyn_obj_set_str(x, "id", id);
+        lyn_obj_set_str(x, "key", key);
+        lyn_obj_set_str(x, "kind", kind);
+        lyn_obj_set(x, "default", lyn_null());
+        lyn_obj_set(x, "readers", lyn_arr());
+        lyn_obj_set(x, "writers", lyn_arr());
+        lyn_obj_set(contexts, id, x);
+        x = lyn_obj_get(contexts, id);
+    }
+    if (dflt && dflt->type != LYN_NULL && lyn_obj_get(x, "default")->type == LYN_NULL) lyn_obj_set(x, "default", lyn_clone(dflt));
+    LynVal *list = lyn_obj_get(x, write ? "writers" : "readers");
+    for (size_t i = 0; i < lyn_arr_len(list); i++) if (strcmp(lyn_as_str(lyn_arr_get(list, i), ""), who) == 0) return;
+    lyn_arr_push(list, lyn_str(who));
+}
+
+static void graph_problems(LynVal *problems, const LynVal *errors, size_t from, const char *root) {
+    for (size_t i = from; i < lyn_arr_len(errors); i++) {
+        const LynVal *e = lyn_arr_get(errors, i);
+        const char *code = lyn_obj_get_str(e, "code", "");
+        if (strcmp(code, "SYNTAX") != 0 && strcmp(code, "FILE") != 0) continue;
+        LynVal *p = lyn_obj();
+        lyn_obj_set_str(p, "file", shown(root, lyn_obj_get_str(e, "file", "")));
+        lyn_obj_set_int(p, "line", lyn_obj_get_int(e, "line", 0));
+        lyn_obj_set_str(p, "message", lyn_obj_get_str(e, "message", ""));
+        lyn_arr_push(problems, p);
+    }
+}
+
+LynVal *lyn_graph_files(const char *root, const char *const *paths, size_t n, const char *const *helpers, size_t nh) {
+    LynProject pr = {.n = (int)n, .seen = lyn_obj()};
+    pr.m = (LynModule *)calloc(n + 1, sizeof(LynModule));
+    char **texts = (char **)calloc(n + 1, sizeof(char *));
+    LynVal **errs = (LynVal **)calloc(n + 1, sizeof(LynVal *));
+    LynVal *out = lyn_obj(), *files = lyn_arr(), *contexts = lyn_obj(), *problems = lyn_arr();
+    g_root = root;
+    for (size_t i = 0; i < n; i++) {
+        LynModule *m = &pr.m[i];
+        size_t len = 0;
+        errs[i] = lyn_arr();
+        texts[i] = lyn_read_file_alloc(paths[i], &len);
+        bool missing = !texts[i];
+        if (missing) texts[i] = lyn_strdup("");
+        m->pr = &pr;
+        m->ns = "";
+        m->src = (LynSrc){.path = paths[i], .text = texts[i], .len = strlen(texts[i]), .errors = errs[i], .mem = &pr.mem};
+        if (missing) lyn_src_error(&m->src, 0, "FILE", "This file can't be read");
+        else if (len != m->src.len) lyn_src_error(&m->src, m->src.len, "SYNTAX", "There is a character with the number 0 here. A .lync file is text");
+        else read_module(m);
+    }
+    for (size_t i = 0; i < n; i++) name_decls(&pr.m[i]);
+    for (size_t i = 0; i < n; i++) {
+        LynModule *m = &pr.m[i];
+        const char *file = shown(root, paths[i]);
+        graph_problems(problems, errs[i], 0, root);
+        size_t said = lyn_arr_len(errs[i]);
+        LynVal *comps = lyn_arr();
+        for (int k = 0; k < m->nd; k++) {
+            LynDecl *d = &m->d[k];
+            if (d->kind == D_RAW) continue;
+            if (d->kind == D_FN) { /* any function may read or set a request value */
+                LynVal *uses = lyn_server_context_uses(m, d->body, d->e);
+                for (size_t u = 0; u < lyn_arr_len(uses); u++) {
+                    const LynVal *x = lyn_arr_get(uses, u);
+                    graph_use(contexts, "server", lyn_obj_get_str(x, "key", ""), d->qname, strcmp(lyn_obj_get_str(x, "access", ""), "write") == 0, NULL);
+                }
+                lyn_free(uses);
+                continue;
+            }
+            LynVal *g = lyn_component_graph(m, d, errs[i]), *uses = lyn_arr();
+            const LynVal *hooks = lyn_obj_get(g, "hooks"), *assigned = lyn_obj_get(g, "assigned"), *server = lyn_obj_get(g, "server");
+            for (size_t h = 0; h < lyn_arr_len(hooks); h++) {
+                const LynVal *x = lyn_arr_get(hooks, h);
+                const char *key = lyn_obj_get_str(x, "key", ""), *var = lyn_obj_get_str(x, "variable", "");
+                bool write = lyn_obj_has(assigned, var);
+                graph_use(contexts, "client", key, d->qname, false, lyn_obj_get(x, "default"));
+                if (write) graph_use(contexts, "client", key, d->qname, true, NULL);
+                LynVal *u = lyn_obj();
+                char id[600];
+                snprintf(id, sizeof(id), "client:%s", key);
+                lyn_obj_set_str(u, "id", id);
+                lyn_obj_set_str(u, "key", key);
+                lyn_obj_set_str(u, "kind", "client");
+                lyn_obj_set_str(u, "access", write ? "write" : "read");
+                lyn_obj_set_str(u, "variable", var);
+                lyn_arr_push(uses, u);
+            }
+            for (size_t s = 0; s < lyn_arr_len(server); s++) {
+                const LynVal *x = lyn_arr_get(server, s);
+                const char *key = lyn_obj_get_str(x, "key", ""), *access = lyn_obj_get_str(x, "access", "read");
+                graph_use(contexts, "server", key, d->qname, strcmp(access, "write") == 0, NULL);
+                LynVal *u = lyn_obj();
+                char id[600];
+                snprintf(id, sizeof(id), "server:%s", key);
+                lyn_obj_set_str(u, "id", id);
+                lyn_obj_set_str(u, "key", key);
+                lyn_obj_set_str(u, "kind", "server");
+                lyn_obj_set_str(u, "access", access);
+                lyn_arr_push(uses, u);
+            }
+            LynVal *c = lyn_obj(), *anns = lyn_clone(d->anns);
+            for (size_t a = 0; a < anns->u.o.len; a++) lyn_obj_del(anns->u.o.entries[a].val, "_pos");
+            lyn_obj_set_str(c, "id", d->qname);
+            lyn_obj_set_str(c, "name", d->name);
+            lyn_obj_set_str(c, "file", file);
+            lyn_obj_set_int(c, "line", lyn_src_line(&m->src, d->name_at));
+            lyn_obj_set_str(c, "kind", "component");
+            lyn_obj_set(c, "route", lyn_null());
+            lyn_obj_set(c, "layouts", lyn_arr());
+            lyn_obj_set(c, "props", lyn_clone(lyn_obj_get(g, "props")));
+            lyn_obj_set(c, "renders", lyn_clone(lyn_obj_get(g, "renders")));
+            lyn_obj_set(c, "contexts", uses);
+            lyn_obj_set(c, "annotations", anns);
+            lyn_arr_push(comps, c);
+            lyn_free(g);
+        }
+        graph_problems(problems, errs[i], said, root);
+        lyn_arr_push(files, comps);
+    }
+    /* What the C files of the app (bootstrap.c and the like) set for every request */
+    for (size_t i = 0; i < nh; i++) {
+        size_t len = 0;
+        char *t = lyn_read_file_alloc(helpers[i], &len);
+        if (!t) continue;
+        LynVal *quiet = lyn_arr();
+        LynModule m = {.pr = &pr, .ns = "", .src = {.path = helpers[i], .text = t, .len = strlen(t), .errors = quiet, .mem = &pr.mem}};
+        LynVal *uses = lyn_server_context_uses(&m, 0, m.src.len);
+        for (size_t u = 0; u < lyn_arr_len(uses); u++) {
+            const LynVal *x = lyn_arr_get(uses, u);
+            graph_use(contexts, "server", lyn_obj_get_str(x, "key", ""), shown(root, helpers[i]), strcmp(lyn_obj_get_str(x, "access", ""), "write") == 0, NULL);
+        }
+        lyn_free(uses);
+        lyn_free(quiet);
+        free(t);
+    }
+    lyn_obj_set(out, "files", files);
+    lyn_obj_set(out, "contexts", contexts);
+    lyn_obj_set(out, "problems", problems);
+    for (size_t i = 0; i < n; i++) { for (int k = 0; k < pr.m[i].nd; k++) lyn_free(pr.m[i].d[k].anns); lyn_free(pr.m[i].anns); free(texts[i]); lyn_free(errs[i]); }
+    free(texts);
+    free(errs);
+    free(pr.m);
+    lyn_free(pr.seen);
+    lyn_mem_free(&pr.mem);
+    g_root = NULL;
+    return out;
+}
+
 LynCompileResult *lyn_compile_source(const char *source, const char *filename) {
     const char *f = filename ? filename : "App.lync", *s = source ? source : "";
     LynCompileResult **all = compile_all(NULL, &f, &s, 1, NULL, 0, true), *one = all[0];

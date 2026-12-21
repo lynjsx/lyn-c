@@ -293,6 +293,102 @@ static void find_pages(LynApp *app, const char *pages_dir, const char *file, con
     }
 }
 
+/* The folder of the pages: "pages" of lyn.json, ui/pages, or one of the other usual places */
+static void find_pages_dir(const char *root, const LynVal *config, char *out, size_t cap) {
+    snprintf(out, cap, "%s/%s", root, lyn_obj_get_str(config, "pages", "ui/pages"));
+    static const char *const OTHER[] = {"ui/Pages", "src/pages", NULL};
+    for (int i = 0; access(out, F_OK) != 0 && OTHER[i]; i++) {
+        char alt[PATH_MAX + 300];
+        snprintf(alt, sizeof(alt), "%s/%s", root, OTHER[i]);
+        if (access(alt, F_OK) == 0) snprintf(out, cap, "%s", alt);
+    }
+}
+
+static int by_file_line(const void *a, const void *b) {
+    const LynVal *x = *(const LynVal *const *)a, *y = *(const LynVal *const *)b;
+    int c = strcmp(lyn_obj_get_str(x, "file", ""), lyn_obj_get_str(y, "file", ""));
+    return c ? c : (int)(lyn_obj_get_int(x, "line", 0) - lyn_obj_get_int(y, "line", 0));
+}
+static int by_id(const void *a, const void *b) {
+    return strcmp(lyn_obj_get_str(*(const LynVal *const *)a, "id", ""), lyn_obj_get_str(*(const LynVal *const *)b, "id", ""));
+}
+
+LynVal *lyn_app_graph(const char *root_dir, const LynVal *config) {
+    LynVal *lync = lyn_arr(), *helpers = lyn_arr();
+    lyn_source_files(root_dir, lync);
+    lyn_c_helper_files(root_dir, helpers);
+    size_t n = lyn_arr_len(lync), nh = lyn_arr_len(helpers);
+    const char **paths = (const char **)calloc(n + 1, sizeof(char *)), **hp = (const char **)calloc(nh + 1, sizeof(char *));
+    for (size_t i = 0; i < n; i++) paths[i] = lyn_as_str(lyn_arr_get(lync, i), "");
+    for (size_t i = 0; i < nh; i++) hp[i] = lyn_as_str(lyn_arr_get(helpers, i), "");
+    LynVal *g = lyn_graph_files(root_dir, paths, n, hp, nh);
+    const LynVal *files = lyn_obj_get(g, "files");
+
+    /* Pages, the layout and the page for wrong addresses, found as the app finds them when it starts */
+    char pages_dir[PATH_MAX + 300];
+    find_pages_dir(root_dir, config, pages_dir, sizeof(pages_dir));
+    LynApp app;
+    memset(&app, 0, sizeof(app));
+    app.routes = lyn_arr();
+    LynVal *ignored = lyn_arr();
+    for (size_t i = 0; i < n; i++) { /* as in the compiled app: name is the name with its namespace */
+        const LynVal *list = lyn_arr_get(files, i);
+        LynVal *as = lyn_arr();
+        for (size_t k = 0; k < lyn_arr_len(list); k++) {
+            const LynVal *c = lyn_arr_get(list, k);
+            LynVal *x = lyn_obj();
+            lyn_obj_set_str(x, "name", lyn_obj_get_str(c, "id", ""));
+            lyn_obj_set_str(x, "short", lyn_obj_get_str(c, "name", ""));
+            lyn_obj_set_str(x, "file", paths[i]);
+            lyn_obj_set_int(x, "line", lyn_obj_get_int(c, "line", 0));
+            lyn_obj_set(x, "annotations", lyn_clone(lyn_obj_get(c, "annotations")));
+            lyn_arr_push(as, x);
+        }
+        find_pages(&app, pages_dir, paths[i], as, ignored);
+        lyn_free(as);
+    }
+    LynVal *route_of = lyn_obj();
+    for (size_t i = 0; i < lyn_arr_len(app.routes); i++) {
+        const LynVal *r = lyn_arr_get(app.routes, i);
+        lyn_obj_set_str(route_of, lyn_obj_get_str(r, "component", ""), lyn_obj_get_str(r, "path", "/"));
+    }
+
+    LynVal *comps = lyn_arr();
+    for (size_t i = 0; i < n; i++) {
+        const LynVal *list = lyn_arr_get(files, i);
+        for (size_t k = 0; k < lyn_arr_len(list); k++) {
+            LynVal *c = lyn_clone(lyn_arr_get(list, k));
+            const char *id = lyn_obj_get_str(c, "id", "");
+            bool layout = app.layout_comp && strcmp(id, app.layout_comp) == 0;
+            bool notfound = app.notfound_comp && strcmp(id, app.notfound_comp) == 0;
+            bool page = lyn_obj_has(route_of, id) || notfound;
+            lyn_obj_set_str(c, "kind", layout ? "layout" : page ? "page" : "component");
+            if (lyn_obj_has(route_of, id)) lyn_obj_set_str(c, "route", lyn_obj_get_str(route_of, id, "/"));
+            if (page && app.layout_comp && !lyn_obj_has(lyn_obj_get(c, "annotations"), "NoLayout")) {
+                LynVal *ls = lyn_arr();
+                lyn_arr_push(ls, lyn_str(app.layout_comp));
+                lyn_obj_set(c, "layouts", ls);
+            }
+            lyn_obj_del(c, "annotations");
+            lyn_arr_push(comps, c);
+        }
+    }
+    if (comps->u.a.len > 1) qsort(comps->u.a.items, comps->u.a.len, sizeof(LynVal *), by_file_line);
+    LynVal *ctxs = lyn_arr();
+    const LynVal *by = lyn_obj_get(g, "contexts");
+    for (size_t i = 0; by && i < by->u.o.len; i++) lyn_arr_push(ctxs, lyn_clone(by->u.o.entries[i].val));
+    if (ctxs->u.a.len > 1) qsort(ctxs->u.a.items, ctxs->u.a.len, sizeof(LynVal *), by_id);
+
+    LynVal *out = lyn_obj();
+    lyn_obj_set(out, "components", comps);
+    lyn_obj_set(out, "contexts", ctxs);
+    lyn_obj_set(out, "problems", lyn_clone(lyn_obj_get(g, "problems")));
+    lyn_free(g); lyn_free(route_of); lyn_free(ignored); lyn_free(app.routes);
+    free(app.layout_comp); free(app.notfound_comp);
+    free(paths); free(hp); lyn_free(lync); lyn_free(helpers);
+    return out;
+}
+
 static void write_if_new(const char *path, const char *text) {
     size_t n = 0, len = strlen(text);
     char *old = lyn_read_file_alloc(path, &n);
@@ -365,13 +461,7 @@ static bool compile_and_load(LynApp *app, bool load_runtime, LynVal *errors) {
     app->file_count = n;
 
     char pages_dir[PATH_MAX + 300];
-    snprintf(pages_dir, sizeof(pages_dir), "%s/%s", app->root_dir, lyn_obj_get_str(app->config, "pages", "ui/pages"));
-    static const char *const OTHER[] = {"ui/Pages", "src/pages", NULL};
-    for (int i = 0; access(pages_dir, F_OK) != 0 && OTHER[i]; i++) {
-        char alt[PATH_MAX + 300];
-        snprintf(alt, sizeof(alt), "%s/%s", app->root_dir, OTHER[i]);
-        if (access(alt, F_OK) == 0) snprintf(pages_dir, sizeof(pages_dir), "%s", alt);
-    }
+    find_pages_dir(app->root_dir, app->config, pages_dir, sizeof(pages_dir));
 
     LynBuf man, reg, code;
     lynbuf_init(&man); lynbuf_init(&reg); lynbuf_init(&code);
