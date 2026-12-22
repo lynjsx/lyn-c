@@ -44,4 +44,4 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y libsqlite3-dev sqlite3 build-essential clang-18 llvm-18
-      - run: make coverage CC=clang-18
+      - run: make coverage CC=clang-18 CXX=clang++-18
