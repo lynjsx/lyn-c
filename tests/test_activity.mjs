@@ -95,6 +95,7 @@ void lyn_app_bootstrap(LynApp *app) {
   'ui/api.lync': `// @Namespace("app.api")
 ${H}#include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 // @Init
 void rules(void) { live_allow("orders", "public"); live_allow("orders:*", "public"); live_allow("private", "auth"); }
 // @Endpoint("POST", "/api/emit")
@@ -111,6 +112,8 @@ LynVal *api_huge(void) {
     free(s);
     return lyn_bool(ok);
 }
+// @Endpoint("POST", "/api/socket")
+LynVal *api_socket(void) { return lyn_bool(socket(AF_INET, SOCK_STREAM, 0) >= 0); } // the app's own, which nobody closes for a program that it starts
 // @Endpoint("POST", "/api/bytes")
 void api_bytes(void) {
     char b[256];
@@ -270,7 +273,8 @@ try {
   same([r.ok, r.status, r.durationMs, r.error], [false, 'failed', null, 'The task ended its process (signal 6)'], 'one that crashes');
   same([(await go('who')).status, await sql(dir, "SELECT what FROM effects WHERE what LIKE 'who%'")], ['ran', 'who: nobody, 0'], 'nobody is signed in, and there is no request');
   same([(await go('open_one')).status, await effects('left open')], ['ran', '0'], 'a transaction that it left open is undone');
-  same([(await go('sockets')).status, await sql(dir, "SELECT what FROM effects WHERE what LIKE 'sockets%'")], ['ran', 'sockets: 0'], 'it doesn\'t get the socket of the server');
+  await call('/api/socket');
+  same([(await go('sockets')).status, await sql(dir, "SELECT what FROM effects WHERE what LIKE 'sockets%'")], ['ran', 'sockets: 0'], 'it gets no socket of the server\'s process');
   // The same twice at once, and two others at once
   const slow = (await task('slow')).id, nightly = '0:app.tasks.nightly';
   let both = await Promise.all([post('schedules/run', { id: slow }), post('schedules/run', { id: slow }), sleep(500).then(() => task('slow')), post('schedules/run', { id: nightly }),
@@ -279,6 +283,7 @@ try {
   check(both[4].length > 0 && both[4].every(m => m === '600'), 'the mark of a run is private', both[4]);
   same([both[2].running, both[2].lastRun, both[3].json.status], [true, null, 'ran'], 'it is shown as running, and another one runs meanwhile');
   same([await effects('slow'), (await task('slow')).running, (await task('slow')).lastRun.status], ['1', false, 'ran'], 'it had one effect, and is over');
+  same([(await task('leaves')).lastRun.status, (await task('crashes')).lastRun.error], ['failed', 'The task\'s process ended before it finished'], 'those that ended their process are still known after others ran');
   // Two of one name, one of them with an expression that says nothing
   same((await post('schedules/run', { id: second })).json.status, 'ran', 'Run now also runs one whose time can\'t be read');
   await post('schedules/run', { id: first5 });
@@ -516,6 +521,12 @@ s = await serve(dir, PORT, { env: { LYN_JOBS: 'off' } });
 try {
   const r = (await post('schedules/run', { id: '0:app.tasks.nightly' })).json;
   same([r.status, /in memory/.test(r.error)], ['skipped', true], 'a task isn\'t run where it would find another database');
+} finally { await s.stop(); }
+dir = app('activity-no-database', { 'ui/pages/index.lync': FILES['ui/pages/index.lync'], 'ui/tasks.lync': `${H}// @Scheduled("0 3 * * *")\nvoid nightly(void) {}\n` }, { database: undefined });
+s = await serve(dir, PORT, { env: { LYN_JOBS: 'off' } });
+try {
+  const [t] = (await get('schedules')).json.tasks;
+  same((await post('schedules/run', { id: t.id })).json.status, 'ran', 'an app without a database runs its tasks');
 } finally { await s.stop(); }
 await new Promise(r => relay.close(r));
 done('Studio\'s Activity pages');

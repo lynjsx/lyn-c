@@ -793,7 +793,7 @@ static void api_schedules_run(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp)
     if (*wrong) lyn_studio_fail(app, resp, 422, wrong);
     else if (!*id) lyn_studio_fail(app, resp, 400, "An id is required");
     else if (!lyn_activity_find_task(app, id, &index, &name)) lyn_studio_fail(app, resp, 404, "No task has this id");
-    else if (app->db && !app->paths->database[0]) lyn_dev_reply(resp, 200, run_result(app, "skipped", NULL, "Not run: this app keeps its database in memory, and a task from here runs in a process of its own, which can't see it"));
+    else if (!app->paths->database[0] && (lyn_obj_has(app->config, "database") || lyn_obj_has(app->config, "db"))) lyn_dev_reply(resp, 200, run_result(app, "skipped", NULL, "Not run: this app keeps its database in memory, and a task from here runs in a process of its own, which can't see it"));
     else if (!lyn_schedule_take(&app->schedule, index)) lyn_dev_reply(resp, 200, run_result(app, "skipped", NULL, "Not run: it is still running"));
     else {
         TaskRun *r = start_task(app, index, id);
