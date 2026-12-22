@@ -23,7 +23,7 @@ In a job a mail that fails is tried again, and no visitor waits for the mail ser
 
 | `MAIL_DRIVER` | |
 |---|---|
-| `log` | the file `data/mail.log`; the default in development |
+| `log` | the file `.lyn-cache/mail.log`; the default in development |
 | `smtp` | a relay |
 | `none` | nowhere, and `mail_send` is false; the default in production |
 

@@ -47,7 +47,7 @@ This one passes in a new app made with `lync new`.
 
 ## Your own C
 
-Put what you want to test alone into a `.c` file under `src/`, and compile it with a test of yours.
+Put what you want to test alone into a `.c` file in `app/`, and compile it with a test of yours.
 
 To find memory mistakes in the C of an app, build Lyn with sanitizers and run the app with that:
 

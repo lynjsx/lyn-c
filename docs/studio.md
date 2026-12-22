@@ -1,27 +1,45 @@
 # Studio
 
-`/_lyn/studio`, while developing:
+`/_lyn/studio`, while developing. It looks the same in every Lyn port:
 
 | | |
 |---|---|
 | Overview | what the app has, and its `.env` settings with the middle of secrets hidden |
-| Routes | pages, endpoints and server functions, and a place to call them |
+| Routes & RPC | pages, endpoints and server functions, and a place to call them |
 | Components | [the component graph](#the-component-graph): props, what renders what, and who reads or writes each context |
-| Auth | act as another account; who may do what |
-| Database | tables, read-only SQL with the result as a table, [migrations](database.md#changing-a-table-later), the queue |
-| UI | add a [ready-made component](ui-components.md), or make a page for a table |
+| Auth & Middleware | act as another account; which guards stand before each address |
+| Database | tables, a SQL runner, [migrations](database.md#changing-a-table-later), the queue, the cache |
+| UI & Generator | add a [ready-made component](ui-components.md) or one that others share, make a page for a table, save a component as a file for another app |
 | Profiler | the last requests, with their queries |
+| Diagnostics | what `lync check` finds, now |
 
-It is for a browser on this computer that asks for `localhost` or `127.0.0.1`. It is off in production, behind a proxy, and
-for requests from another site.
+## Who can open it
+
+A browser on this computer that asks for `localhost`, a name that ends in `.localhost`, or an IP address. Other names are
+allowed in `.env`: `LYN_STUDIO_HOSTS=shop.test`. It is off in production, behind a proxy, and for requests from another site.
+
+What changes something also needs the header `X-Lyn-Studio: 1`, which only Studio's own page can send.
+
+## Secrets
 
 A setting whose name has `secret`, `pass`, `token`, `key`, `private`, `credential` or `auth` in it shows only its ends
 (`sk_l••••••••3f9a`; under 8 characters, nothing of it). **Unmask** shows the whole value and **Copy** copies it: both ask
-`POST /_lyn/studio/api/env/reveal`, which only Studio's own page can call (the `X-Lyn-Studio: 1` header, from this site),
-and which gives only what the `.env` file sets, not the process environment.
+`POST /_lyn/studio/api/env/reveal`, which gives only what the `.env` file sets, not the process environment.
+
+The profiler hides passwords, tokens and cookies, and the values of queries that write them. The cache tab lists keys, never
+values.
+
+## SQL
 
 The SQL runner shows the rows it gets as a table, one column per field, the first 200 of them; **JSON** shows what the
-server sent.
+server sent. It runs one `SELECT` that reads. For anything else, switch on **Allow write queries**; the sessions stay out
+of reach.
+
+## Components of others
+
+**Online Explorer** lists the components of a GitHub repository, `lynjsx/c-components` unless you name another, shows their code
+and a preview, and copies one into `ui/components`. What it copies is code that runs on your server: read it first.
+
 ## The component graph
 
 The Components tab draws every component of the app as a box: pages (with their address), the layout and components, in
@@ -37,7 +55,7 @@ columns from the pages to what they render.
 - **Contexts**: `context("cart", lyn_obj())` that components share on the page, and the values of the server for the
   components drawn later (`context_get_val("user", ...)`, `context_set_val("user", ...)`) as round boxes. An orange arrow
   goes from each component that writes a context (a handler or a `fn` gives it a value, or it calls `context_set_val`;
-  `bootstrap.c` and the other C files of the app count too), a dotted one to each component that only reads it.
+  `app/boot.c` and the other C files of the app count too), a dotted one to each component that only reads it.
 - Click a box for its props, what it renders and with which props, who renders it, the layout around it, and its
   contexts. Clicking a context lists who writes and who reads it. The list on the left filters by name, address or file;
   scroll to zoom and drag to move. Components that nothing renders, and markup that can't be read, are listed when

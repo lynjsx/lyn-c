@@ -40,8 +40,10 @@ functions can't. Events: onClick, onInput, onChange, onSubmit, onKeyDown; `class
 
 ui/pages/index.lync is /, ui/pages/about.lync is /about, ui/pages/layout.lync goes around pages
 (`LynNode Layout(LynVal *props, const char *children)`, {children}), ui/pages/notfound.lync is the 404 page. Other .lync files in
-ui/ hold components and functions. bootstrap.c, src/**/*.c and *.h are ordinary C: `void lyn_app_bootstrap(LynApp *app)` runs at
-the start. Settings: lyn.json (name, database, port, navigation, auth.table, sessionCookie, cc) and .env.
+ui/ hold components (ui/components) and functions. app/boot.c, app/**/*.c and *.h are ordinary C:
+`void lyn_app_bootstrap(LynApp *app)` runs at the start. database/app.sqlite is the database, database/migrations/*.sql its
+changes, public/ is served as it is, storage/ holds what storage_put wrote. Settings: lyn.json (name, sources, pages, components,
+public, cache, navigation, bootstrap, database, migrations, port, auth.table, admin, sessionCookie, cc) and .env.
 
 ## Annotations: in a // comment of their own, above the function
 
@@ -50,7 +52,9 @@ the start. Settings: lyn.json (name, database, port, navigation, auth.table, ses
 - Guards: @Public @Auth @Auth("admin") @Permission("loans.approve") @RateLimit(10, 60). A function that a handler calls needs
   @Public, @Auth or @Permission.
 - Functions: @Rpc("name") @Endpoint("GET", "/api/x") @Init @Job("type") @Scheduled("30 8 * * 1-5") @Service("name")
-  @Admin(title="Members", type="table", group="People"); types: table stats detail chart log json form action import
+  @Admin(title="Members", type="table", group="People"); types: table stats detail chart log form action import custom; also
+  description icon order groupOrder columns="a,b" fields='{"a": {"options": ["x"]}}' confirm danger submitLabel autoLoad ability
+  hidden. An endpoint in the console names what it reads in fields.
 
 A permission must be given to a role: lyn_perms_grant_role(app->perms, "staff", "loans.approve") in an @Init function.
 
@@ -69,7 +73,7 @@ Nobody frees what these give: it goes with the request.
 - lyn_prop(props, name) lyn_prop_str(props, name, fallback) lyn_prop_int lyn_prop_bool
   context_get_val(name, fallback) context_set_val(name, value)
 - req_param(name) req_query(name) req_header(name) req_method() req_path() req_body() req_files(): "" when not there
-- lyn_throw(status, message): write return after it. is_dev()
+- lyn_throw(status, message): write return after it. lyn_throw_invalid(checked): 422 with what lyn_validate found. is_dev()
 - db_query(sql, values) db_query_one(sql, values) (NULL: no row) db_exec(sql, values) (rows changed, -1: failed) db_last_id()
   db_begin() db_commit() db_rollback(); values: NULL or lyn_arr1(v) lyn_arr2 lyn_arr3 lyn_arr4 lyn_arr5 lyn_arr6 lyn_arr7 lyn_arr8
 - auth_user() auth_login(row) auth_logout() auth_hash(password) auth_verify(password, hash) auth_end_sessions(id) is_allowed(perm)
@@ -78,6 +82,8 @@ Nobody frees what these give: it goes with the request.
 - queue_push(type, payload, priority, owner) queue_progress(id, lease, percent, text) queue_get(id)
 - cache_get(key) cache_set(key, v, seconds) cache_del(key) mail_send(to, subject, text)
 - storage_put(path, data, len) storage_get(path, &len) storage_del(path) storage_url(path, seconds)
+- admin_group(name, icon, order, description) admin_register((LynAdminItem){ .id = "x", .title = "X", .group = "G", .type = "action",
+  .params = "name, dry_run:bool", .run = f }) with LynVal *f(const LynVal *args): the Admin Console, in an @Init function
 - date_today() date_add(date, days) lyn_fmt(format, ...) lyn_fmt_money_sym(amount, "$") lyn_fmt_php(amount)
 - lyn_null() lyn_bool(b) lyn_int(n) lyn_double(d) lyn_str(s) lyn_arr() lyn_obj() lyn_json(text) lyn_clone(v)
 - lyn_arr_push(list, v) lyn_arr_get(list, i) lyn_arr_len(list)
