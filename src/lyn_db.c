@@ -149,22 +149,18 @@ static void bind_params(sqlite3_stmt *stmt, const LynVal *params) {
 /* Studio's profiler: the last statements, with their values and how many rows they gave or changed */
 static void record_query(LynDb *db, const char *sql, const LynVal *params, int64_t rows, double elapsed_ms) {
     if (!db->log_queries || !db->query_log) return;
-    if (lyn_arr_len(db->query_log) >= 400) { /* the older half goes */
-        LynVal *all = db->query_log, *keep = lyn_arr();
-        for (size_t i = 0; i < all->u.a.len; i++) {
-            if (i < 200) lyn_free(all->u.a.items[i]);
-            else lyn_arr_push(keep, all->u.a.items[i]);
-        }
-        all->u.a.len = 0;
-        lyn_free(all);
-        db->query_log = keep;
+    LynVal *all = db->query_log;
+    if (lyn_arr_len(all) >= 400) { /* the older half goes */
+        for (size_t i = 0; i < 200; i++) lyn_free(all->u.a.items[i]);
+        all->u.a.len -= 200;
+        memmove(all->u.a.items, all->u.a.items + 200, all->u.a.len * sizeof(LynVal *));
     }
     LynVal *entry = lyn_obj();
     lyn_obj_set_str(entry, "sql", sql);
     lyn_obj_set(entry, "bindings", params && params->type == LYN_ARR ? lyn_clone(params) : lyn_arr());
     lyn_obj_set_int(entry, "rows", rows);
     lyn_obj_set_double(entry, "ms", elapsed_ms);
-    lyn_arr_push(db->query_log, entry);
+    lyn_arr_push(all, entry);
     db->query_count++;
 }
 

@@ -963,8 +963,8 @@ static LynVal *value_of(const LynVal *p, const LynVal *v, LynVal *errors) {
 
 /* Runs an endpoint as if its address had been asked for with these values */
 static LynVal *run_endpoint(LynReqCtx *rc, const LynVal *item, const LynVal *meta, const LynVal *args, int *status, char *err, size_t cap) {
-    static const char *const KEYS[] = {"query", "body", "params", "method", "path", NULL};
-    LynVal *was[5], *query = lyn_obj(), *body = lyn_obj(), *in_path = lyn_obj();
+    /* In a request of its own: others hold on to texts of the real one (its path, for the profiler) */
+    LynVal *real = rc->req, *req = lyn_clone(real), *query = lyn_obj(), *body = lyn_obj(), *in_path = lyn_obj();
     const LynVal *params = lyn_obj_get(item, "params");
     for (size_t i = 0; i < args->u.o.len; i++) {
         const char *k = args->u.o.entries[i].key, *src = "";
@@ -976,12 +976,12 @@ static LynVal *run_endpoint(LynReqCtx *rc, const LynVal *item, const LynVal *met
         lyn_obj_set_str(strcmp(src, "path") == 0 ? in_path : query, k, text);
         free(text);
     }
-    for (int i = 0; KEYS[i]; i++) was[i] = lyn_obj_has(rc->req, KEYS[i]) ? lyn_clone(lyn_obj_get(rc->req, KEYS[i])) : NULL;
-    lyn_obj_set(rc->req, "query", query);
-    lyn_obj_set(rc->req, "body", body);
-    lyn_obj_set(rc->req, "params", in_path);
-    lyn_obj_set_str(rc->req, "method", lyn_obj_get_str(item, "method", "GET"));
-    lyn_obj_set_str(rc->req, "path", lyn_obj_get_str(item, "path", "/"));
+    lyn_obj_set(req, "query", query);
+    lyn_obj_set(req, "body", body);
+    lyn_obj_set(req, "params", in_path);
+    lyn_obj_set_str(req, "method", lyn_obj_get_str(item, "method", "GET"));
+    lyn_obj_set_str(req, "path", lyn_obj_get_str(item, "path", "/"));
+    rc->req = req;
     LynVal *res = lyn_eval_endpoint(rc, meta, status, err, cap), *own = res ? lyn_clone(res) : NULL;
     lyn_free(res);
     if (own) { /* a file, another status or a redirect */
@@ -996,7 +996,8 @@ static LynVal *run_endpoint(LynReqCtx *rc, const LynVal *item, const LynVal *met
     /* (what the endpoint said about its page isn't about ours) */
     lyn_page_free(&rc->page);
     lyn_page_init(&rc->page);
-    for (int i = 0; KEYS[i]; i++) { if (was[i]) lyn_obj_set(rc->req, KEYS[i], was[i]); else lyn_obj_del(rc->req, KEYS[i]); }
+    rc->req = real;
+    lyn_free(req);
     return own;
 }
 

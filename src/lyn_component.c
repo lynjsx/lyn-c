@@ -2305,6 +2305,7 @@ static void put_value(Cx *cx, Stmt *x, Flow *fl) {
 static bool is_nothing(const Nd *x) { return x->k == N_NULL || (x->k == N_SERVER && strncmp(x->str, "lyn_empty", 9) == 0); }
 
 static void open_reg(Cx *cx, Reg *g) { memset(g, 0, sizeof(*g)); g->ctx = lyn_obj(); lynbuf_init(&g->texts); lynbuf_init(&g->attrs); lynbuf_init(&g->events); lynbuf_init(&g->blocks); cx->reg = g; }
+static void drop_reg(Cx *cx, Reg *g) { lyn_free(g->ctx); lynbuf_free(&g->texts); lynbuf_free(&g->attrs); lynbuf_free(&g->events); lynbuf_free(&g->blocks); cx->reg = NULL; }
 
 static const char *ctx_names(Cx *cx, const LynVal *c) {
     LynBuf b; lynbuf_init(&b);
@@ -2343,7 +2344,7 @@ static void close_reg(Cx *cx, Reg *g, const char *name) {
         cx->live = cx->live || g->is_live || cx->hlive;
     }
     lynbuf_free(&pg);
-    lynbuf_free(&g->texts); lynbuf_free(&g->attrs); lynbuf_free(&g->events); lynbuf_free(&g->blocks);
+    drop_reg(cx, g);
 }
 
 static void fn_caps(Cx *cx, const Scope *sc) {
@@ -2366,7 +2367,7 @@ static void give(Cx *cx, Nd *x, Stmt *st, Flow *fl, const char *text) {
         if (x) {
             Res r = {cx, st->sc, false, false};
             res(&r, x);
-            if (cx->failed) return;
+            if (cx->failed) { drop_reg(cx, &g); return; }
             fn_caps(cx, st->sc);
             OUT("{");
             cap(cx, x, "*", "0");
@@ -2385,7 +2386,7 @@ static void give(Cx *cx, Nd *x, Stmt *st, Flow *fl, const char *text) {
         OUT("if(%s)__over=1;", on);
         if (fl->reach) OUT("%s=0;", fl->reach);
         lynbuf_appendf(cx->d, "$d.$r=%d;return $d;\n", id);
-        cx->reg = NULL;
+        drop_reg(cx, &g);
         return;
     }
     if (text) { line(cx, st ? st->s : 0); OUT("return lyn_rt_html(__rt,%s);", text); lynbuf_puts(cx->d, "return $d;\n"); return; }
@@ -2393,7 +2394,7 @@ static void give(Cx *cx, Nd *x, Stmt *st, Flow *fl, const char *text) {
     open_reg(cx, &g);
     Res r = {cx, st->sc, false, false};
     res(&r, x);
-    if (cx->failed) return;
+    if (cx->failed) { drop_reg(cx, &g); return; }
     int id = ++cx->nret;
     const char *name = id == 1 ? cx->decl->qname : fm(cx, "%s~%d", cx->decl->qname, id);
     bool wrap = x->k != N_JSX || isupper((unsigned char)x->str[0]);
@@ -2408,7 +2409,6 @@ static void give(Cx *cx, Nd *x, Stmt *st, Flow *fl, const char *text) {
     for (size_t i = 0; i < cx->hctx->u.o.len; i++) lyn_obj_set(g.ctx, cx->hctx->u.o.entries[i].key, lyn_clone(cx->hctx->u.o.entries[i].val));
     OUT("return lyn_rt_finish(__rt,\"%s\",\"%s\");", name, ctx_names(cx, g.ctx));
     close_reg(cx, &g, name);
-    cx->reg = NULL;
     lynbuf_puts(cx->d, "return $d;\n");
 }
 
@@ -2773,7 +2773,6 @@ bool lyn_compile_component(LynModule *m, LynDecl *d, LynCompOut *out) {
             const char *name = fm(cx, "%s~r", d->qname);
             OUT("return lyn_rt_finish_root(__rt,\"%s\",\"%s\");", name, ctx_names(cx, cx->hctx));
             close_reg(cx, &g, name);
-            cx->reg = NULL;
         } else if (!ends_by_return(body)) OUT("lyn_rt_drop(__rt);return lyn_strdup(\"\");");
         OUT("}\n");
     }
