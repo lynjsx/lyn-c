@@ -273,8 +273,10 @@ try {
   same([(await go('sockets')).status, await sql(dir, "SELECT what FROM effects WHERE what LIKE 'sockets%'")], ['ran', 'sockets: 0'], 'it doesn\'t get the socket of the server');
   // The same twice at once, and two others at once
   const slow = (await task('slow')).id, nightly = '0:app.tasks.nightly';
-  let both = await Promise.all([post('schedules/run', { id: slow }), post('schedules/run', { id: slow }), sleep(500).then(() => task('slow')), post('schedules/run', { id: nightly })]);
+  let both = await Promise.all([post('schedules/run', { id: slow }), post('schedules/run', { id: slow }), sleep(500).then(() => task('slow')), post('schedules/run', { id: nightly }),
+    sleep(500).then(() => fs.readdirSync(studio(dir, 'runs')).map(f => mode(studio(dir, 'runs', f))))]);
   same(both.slice(0, 2).map(x => [x.json.ok, x.json.status, x.json.error]).sort(), [[false, 'skipped', 'Not run: it is still running'], [true, 'ran', null]], 'the same one twice at once: one is skipped');
+  check(both[4].length > 0 && both[4].every(m => m === '600'), 'the mark of a run is private', both[4]);
   same([both[2].running, both[2].lastRun, both[3].json.status], [true, null, 'ran'], 'it is shown as running, and another one runs meanwhile');
   same([await effects('slow'), (await task('slow')).running, (await task('slow')).lastRun.status], ['1', false, 'ran'], 'it had one effect, and is over');
   // Two of one name, one of them with an expression that says nothing
@@ -291,7 +293,7 @@ try {
   r = await go('longer');
   same([r, Date.now() - before < 4400], [{ ok: true, status: 'running', durationMs: null, error: null }, true], 'a long one goes on after the answer');
   same([(await task('longer')).running, (await go('longer')).status], [true, 'skipped'], 'and is still running');
-  await until('it ends', async () => (await task('longer')).lastRun);
+  await until('it ends', async () => { const t = await task('longer'); return t.lastRun && !t.running; });
   last = await task('longer');
   same([last.running, last.lastRun.status, last.lastRun.durationMs > 4400, await effects('longer')], [false, 'ran', true, '1'], 'its result is in the list later');
   // Files
@@ -427,7 +429,7 @@ dir = app('activity-minute', { ...FILES, '.env': `APP_KEY=0123456789abcdef012345
 s = await serve(dir, PORT);
 try {
   const minute = async () => (await get('schedules')).json.tasks.find(t => t.name === 'app.tasks.minute');
-  const first = await until('the scheduler runs the task', async () => { const t = await minute(); return t.lastRun && t; });
+  const first = await until('the scheduler runs the task', async () => { const t = await minute(); return t.lastRun && !t.running && t; });
   same([first.lastRun.status, first.running], ['ran', false], 'a run of the scheduler is in the list');
   same((await post('schedules/run', { id: first.id })).json.status, 'ran', 'Run now in the minute it ran in');
   check(Number(await sql(dir, "SELECT COUNT(*) FROM effects WHERE what = 'minute'")) >= 2, 'both had their effect');
