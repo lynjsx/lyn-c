@@ -482,6 +482,9 @@ static void run_stream(Conn *c, LynVal *req, const LynHttpResponse *resp) {
 
     int64_t end = now_ms() + STREAM_SECONDS * 1000, next_ping = now_ms() + 15000, next_auth = now_ms() + 2000;
     int64_t since = resp->stream_since;
+    LynLiveStream me = {resp->stream_channels, NULL};
+    bool follows = resp->stream == LYN_STREAM_LIVE && me.channels; /* Studio's Live Hub counts these */
+    if (follows) lyn_live_follow(&srv->app->live, &me);
     while (ok && atomic_load(&srv->running) && now_ms() < end && !peer_gone(c->fd)) {
         lynbuf_clear(&wire);
         ok = lyn_http_stream_next(srv->app, resp, &since, &wire);
@@ -496,6 +499,7 @@ static void run_stream(Conn *c, LynVal *req, const LynHttpResponse *resp) {
         }
         if (ok) nap_ms(150);
     }
+    if (follows) lyn_live_unfollow(&srv->app->live, &me);
     lynbuf_free(&wire);
     atomic_fetch_sub(&srv->streams, 1);
 }

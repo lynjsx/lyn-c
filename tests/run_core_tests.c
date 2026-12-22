@@ -2,17 +2,21 @@
 #define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "lyn.h"
+#include "lyn_activity.h"
 #include "lyn_cron.h"
 #include "lyn_http.h"
 #include "lyn_sandbox.h"
 #include <assert.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static int g_pass = 0;
@@ -35,6 +39,44 @@ static int reads_when_confined(const char *dir, const char *cxx, const char *con
     int st = 0;
     if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st)) return -2;
     return WEXITSTATUS(st) == 255 ? -1 : WEXITSTATUS(st);
+}
+
+static bool masks(const LynEnv *env, const char *text, const char *want) {
+    char *got = lyn_mask_message(env, text);
+    bool same = strcmp(got, want) == 0;
+    if (!same) fprintf(stderr, "  \"%s\"\n  is \"%s\"\n", text, got);
+    free(got);
+    return same;
+}
+
+/* The first minute that matches, looked for one by one */
+static int64_t next_by_minute(const char *expr, int64_t now, int days) {
+    for (int64_t m = (now / 60 + 1) * 60; m < now + days * (int64_t)86400; m += 60) {
+        time_t tt = (time_t)m;
+        struct tm t;
+        localtime_r(&tt, &t);
+        if (lyn_cron_matches(expr, &t)) return m;
+    }
+    return 0;
+}
+
+/* An answer of Studio's Activity actions; free it */
+static LynVal *activity(LynApp *app, const char *action, const char *id, int *status) {
+    LynReqCtx rc;
+    LynHttpResponse resp;
+    LynVal *req = lyn_obj(), *q = lyn_obj();
+    memset(&rc, 0, sizeof(rc));
+    lyn_obj_set_str(q, "id", id);
+    lyn_obj_set(req, "query", q);
+    rc.app = app;
+    rc.req = req;
+    lyn_http_resp_init(&resp);
+    lyn_studio_activity(app, &rc, action, &resp);
+    LynVal *v = lyn_json_parse(resp.body, NULL, 0);
+    *status = resp.status;
+    lyn_http_resp_free(&resp);
+    lyn_free(req);
+    return v;
 }
 
 int main(void) {
@@ -332,6 +374,180 @@ int main(void) {
         CHECK(rmdir(root) == 0, "nothing is left");
         free(path_was);
     } else CHECK(*why, "Where nothing can be confined, it says so");
+
+    /* What Studio shows of an error: without secrets, and 1,000 characters at most */
+    {
+#define M "\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2"
+        LynEnv env;
+        memset(&env, 0, sizeof(env));
+        env.vars = lyn_obj();
+        lyn_obj_set_str(env.vars, "API_TOKEN", "a+b/c d");
+        lyn_obj_set_str(env.vars, "LONG_TOKEN", "a+b/c d and more");
+        lyn_obj_set_str(env.vars, "PIN_KEY", "123");
+        lyn_obj_set_str(env.vars, "APP_NAME", "Little Shop");
+        static const char *const T[][2] = {
+            {"", ""}, {"nothing here", "nothing here"},
+            {"redis://ada:S3cr/et@1@10.0.0.9:6379/0 is down", "redis://" M "@10.0.0.9:6379/0 is down"},
+            {"redis://:S3cr/et@1@h, pg://u:p@h2", "redis://" M "@h, pg://" M "@h2"},
+            {"see https://example.com/a and mail ann@example.com", "see https://example.com/a and mail ann@example.com"},
+            {"host=h password=x;user=y", "host=h password=" M ";user=y"},
+            {"DB_PASSWORD = \"a b\" PassWd='c d', pwd=e&f=1 (pwd=z)", "DB_PASSWORD = " M " PassWd=" M ", pwd=" M "&f=1 (pwd=" M ")"},
+            {"password: is not one, password= ", "password: is not one, password= "},
+            {"password='never closed", "password=" M},
+            {"a+b/c d", M}, {"[a+b/c d and more]", "[" M "]"}, {"q=a%2Bb%2Fc%20d.", "q=" M "."},
+            {"123 of Little Shop", "123 of Little Shop"},
+            {"\xC3( \xFF caf\xC3\xA9", "\xEF\xBF\xBD( \xEF\xBF\xBD caf\xC3\xA9"},
+        };
+        for (size_t i = 0; i < sizeof(T) / sizeof(*T); i++) CHECK(masks(&env, T[i][0], T[i][1]), "What is masked");
+        CHECK(masks(NULL, "a+b/c d", "a+b/c d") && masks(&env, NULL, ""), "Without an app, and without a text");
+        LynBuf b;
+        lynbuf_init(&b);
+        for (int i = 0; i < 1000; i++) lynbuf_puts(&b, "\xC3\xA9");
+        CHECK(masks(&env, b.data, b.data), "1,000 characters stay");
+        lynbuf_puts(&b, " redis://u:hidden@h");
+        char *cut = lyn_mask_message(&env, b.data), *whole = lyn_mask_secrets(&env, b.data);
+        CHECK(strlen(cut) == 2003 && strcmp(cut + 2000, "\xE2\x80\xA6") == 0, "One more is cut");
+        CHECK(strlen(whole) > 2020 && !strstr(whole, "hidden"), "A job's error is masked and whole");
+        free(cut); free(whole);
+        lynbuf_free(&b);
+        lyn_free(env.vars);
+    }
+
+    /* The next time of a task */
+    {
+        static const char *const ZONES[] = {"UTC", "Europe/Amsterdam", "America/Sao_Paulo", "Australia/Lord_Howe", "Asia/Tokyo"};
+        static const char *const WHEN[] = {"* * * * *", "30 2 * * *", "0 0 * * *", "15 0 * * 1", "59 23 31 * *", "*/7 3-4 * * 0", "0 12 1 * 5", "0 1 5 11 *"};
+        char *was = getenv("TZ") ? lyn_strdup(getenv("TZ")) : NULL;
+        for (int z = 0; z < 5; z++) {
+            setenv("TZ", ZONES[z], 1);
+            tzset();
+            /* around the days on which these zones changed their clocks: March and October 2026, November 2017 (at midnight, in Sao Paulo) */
+            static const int64_t FROM[] = {1774656000, 1792800000, 1508025600 - 86400, 1711800000, 1798761540};
+            for (int f = 0; f < 5; f++) for (int w = 0; w < 8; w++) {
+                int64_t from = FROM[f] + w * 5411, want = next_by_minute(WHEN[w], from, 62);
+                int64_t got = lyn_cron_next(WHEN[w], from);
+                CHECK(want ? got == want : got > from + 61 * 86400, "The next time is the first minute that matches");
+            }
+        }
+        setenv("TZ", "UTC", 1);
+        tzset();
+        CHECK(lyn_cron_next("0 0 29 2 *", 1767225600) == 1835395200, "29 February 2028");
+        clock_t c = clock();
+        CHECK(lyn_cron_next("0 0 31 2 *", 1767225600) == 0 && lyn_cron_next("0 0 30 2 *", 1767225600) == 0, "A day that never comes");
+        CHECK((double)(clock() - c) / CLOCKS_PER_SEC < 1, "is known at once");
+        CHECK(lyn_cron_next("not a cron", 1767225600) == 0 && lyn_cron_next("", 1767225600) == 0 && lyn_cron_next("60 * * * *", 1767225600) == 0, "What can't be read has no next time");
+        if (was) setenv("TZ", was, 1); else unsetenv("TZ");
+        tzset();
+        free(was);
+    }
+
+    /* Run now takes the lock against overlapping, and not the scheduler's turn in this minute */
+    {
+        LynSchedule sch;
+        lyn_schedule_init(&sch);
+        lyn_schedule_add(&sch, "a", "* * * * *");
+        lyn_schedule_add(&sch, "a", "* * * * *");
+        size_t at = 9;
+        CHECK(lyn_schedule_take(&sch, 0) && !lyn_schedule_take(&sch, 0) && !lyn_schedule_take(&sch, 2), "One at a time");
+        char *n = lyn_schedule_due(&sch, 1767225600, &at);
+        CHECK(n && at == 1, "The scheduler leaves the one that runs, and takes the other one of the same name");
+        free(n);
+        CHECK(!lyn_schedule_due(&sch, 1767225601, &at), "Nothing else is due");
+        lyn_schedule_release(&sch, 0);
+        lyn_schedule_release(&sch, 2);
+        n = lyn_schedule_due(&sch, 1767225602, &at);
+        CHECK(n && at == 0, "After Run now the task still has its turn in this minute");
+        free(n);
+        lyn_schedule_release(&sch, 0);
+        lyn_schedule_release(&sch, 1);
+        CHECK(!lyn_schedule_due(&sch, 1767225603, &at) && lyn_schedule_take(&sch, 0), "Then not again, and Run now isn't refused for that");
+        lyn_schedule_free(&sch);
+    }
+
+    /* Sent Mail, and the last run of a task */
+    {
+        LynApp *app = calloc(1, sizeof(LynApp));
+        char root[PATH_MAX], p[PATH_MAX + 64];
+        int status = 0;
+        CHECK(getcwd(root, sizeof(root)) != NULL, "a folder");
+        app->paths = calloc(1, sizeof(LynPaths));
+        snprintf(app->paths->cache, sizeof(app->paths->cache), "%.3000s/build/activity-%ld", root, (long)getpid());
+        app->env.vars = lyn_obj();
+        lyn_schedule_init(&app->schedule);
+        lyn_schedule_add(&app->schedule, "a", "* * * * *");
+        snprintf(p, sizeof(p), "%s/mail.log", app->paths->cache);
+        lyn_mkdir_p(app->paths->cache);
+        lyn_mailer_init_log(&app->mailer, p);
+        lyn_activity_renew(app);
+        CHECK(lyn_mailer_send(&app->mailer, "a@example.com", "b@example.com", "Early", "x", false), "sent");
+        LynVal *v = activity(app, "mail", "", &status);
+        CHECK(lyn_arr_len(lyn_obj_get(v, "messages")) == 0, "A program that isn't one of lync's commands, such as a test, keeps no mail");
+        lyn_free(v);
+        lyn_activity_keep(app);
+        CHECK(lyn_mailer_send(&app->mailer, "a@example.com", "b@example.com", "Hello", "<b>x</b>", true), "sent");
+        v = activity(app, "mail", "", &status);
+        char *id = lyn_strdup(lyn_obj_get_str(lyn_arr_get(lyn_obj_get(v, "messages"), 0), "id", ""));
+        CHECK(lyn_arr_len(lyn_obj_get(v, "messages")) == 1 && strcmp(lyn_obj_get_str(v, "scope", ""), "shared") == 0, "one is kept");
+        lyn_free(v);
+        v = activity(app, "mail/message", id, &status);
+        CHECK(status == 200 && strcmp(lyn_obj_get_str(v, "html", ""), "<b>x</b>") == 0 && lyn_obj_get(v, "text")->type == LYN_NULL, "HTML is under html");
+        lyn_free(v);
+        lyn_mailer_init_none(&app->mailer);
+        lyn_activity_keep(app);
+        CHECK(!lyn_mailer_send(&app->mailer, "a@example.com", "b@example.com", "Nowhere", "x", false), "no mailer");
+        v = activity(app, "mail", "", &status);
+        const LynVal *m = lyn_arr_get(lyn_obj_get(v, "messages"), 0);
+        CHECK(strcmp(lyn_obj_get_str(m, "transport", ""), "none") == 0 && strcmp(lyn_obj_get_str(m, "status", ""), "failed") == 0, "without a mailer it failed");
+        lyn_free(v);
+
+        /* A lock that somebody holds delays a task for a moment only */
+        LynRunMark *mark = lyn_activity_run_start(app, 0);
+        CHECK(mark != NULL, "a run is marked");
+        v = activity(app, "schedules", "", &status);
+        const LynVal *t = lyn_arr_get(lyn_obj_get(v, "tasks"), 0);
+        CHECK(lyn_obj_get_bool(t, "running", false) && lyn_obj_get(t, "lastRun")->type == LYN_NULL && lyn_obj_get(t, "nextRun")->type == LYN_NULL, "it runs, and as its function isn't there it has no next time");
+        lyn_free(v);
+        snprintf(p, sizeof(p), "%s/studio/schedule.lock", app->paths->cache);
+        int fd = open(p, O_RDWR | O_CREAT, 0600);
+        CHECK(fd >= 0 && flock(fd, LOCK_EX) == 0, "somebody has the lock");
+        struct timespec a, b;
+        clock_gettime(CLOCK_MONOTONIC, &a);
+        lyn_activity_run_end(app, mark, 1, NULL);
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        CHECK((b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000 < 1000, "the task isn't held up");
+        close(fd);
+        v = activity(app, "schedules", "", &status);
+        t = lyn_arr_get(lyn_obj_get(v, "tasks"), 0);
+        CHECK(!lyn_obj_get_bool(t, "running", true) && lyn_obj_get(t, "lastRun")->type == LYN_NULL, "that run isn't written down, and is over");
+        lyn_free(v);
+        lyn_activity_run_end(app, lyn_activity_run_start(app, 0), 2.5, "pwd=x");
+        lyn_activity_run_end(app, NULL, 1, NULL);
+        v = activity(app, "schedules", "", &status);
+        t = lyn_obj_get(lyn_arr_get(lyn_obj_get(v, "tasks"), 0), "lastRun");
+        CHECK(lyn_obj_get_double(t, "durationMs", 0) == 2.5 && strcmp(lyn_obj_get_str(t, "error", ""), "pwd=" M) == 0, "the next one is");
+        lyn_free(v);
+        int one = lyn_activity_run_lock(app, 0), two = lyn_activity_run_lock(app, 0);
+        CHECK(one >= 0 && two == -1, "one Run now at a time");
+        close(one);
+        v = activity(app, "mail/clear", "", &status);
+        CHECK(lyn_obj_get_bool(v, "ok", false), "cleared");
+        lyn_free(v);
+        v = activity(app, "mail/message", id, &status);
+        CHECK(status == 404, "and gone");
+        lyn_free(v);
+        free(id);
+        lyn_mailer_free(&app->mailer);
+        lyn_schedule_free(&app->schedule);
+        char *argv[] = {"rm", "-r", app->paths->cache, NULL};
+        pid_t pid = fork();
+        if (pid == 0) { execvp("rm", argv); _exit(127); }
+        waitpid(pid, &status, 0);
+        app->paths->cache[0] = 0;
+        CHECK(lyn_activity_run_lock(app, 0) == -2 && !lyn_activity_run_start(app, 0), "Without a cache folder there is no lock and no mark");
+        lyn_free(app->env.vars);
+        free(app->paths);
+        free(app);
+    }
 
     lyn_db_close(db);
     printf("PASS: %d/%d core & security checks passed!\n", g_pass, g_pass);

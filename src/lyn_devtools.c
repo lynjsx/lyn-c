@@ -10,6 +10,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 
 /* =========================================================================
  * What differs in this port: docs/studio-api.md of lyn-php, "overview" and "schema"
@@ -64,7 +68,8 @@ LynVal *lyn_port_studio_features(void) {
         "db.tables", "db.sql", "db.migrations", "db.queue",
         "ui.catalog", "ui.remote", "ui.crud", "ui.export", "ui.install",
         "profiler",
-        "diagnostics", NULL};
+        "activity.live", "activity.schedules", "activity.mail",
+        "diagnostics", "diagnostics.files", NULL};
     return str_list(F);
 }
 
@@ -98,6 +103,15 @@ LynVal *lyn_port_studio_text(void) {
                        "handle it in a function with <code>// @Job(\"job_name\")</code>."},
         {"queueProgressEmpty", "No tracked progress yet. Call <code>queue_progress(job_id, lease, 50, \"Writing\")</code> inside a "
                                "<code>// @Job</code> function."},
+        {"liveEmpty", "No channels. Pages may follow one after <code>live_allow(\"orders\", \"auth\")</code> in a "
+                      "function with <code>// @Init</code>."},
+        {"liveEventsEmpty", "No events yet. The app sends one with <code>live_emit(\"orders\", payload)</code>."},
+        {"schedulesEmpty", "No scheduled tasks. Write <code>// @Scheduled(\"0 3 * * *\")</code> above a function in a <code>.lync</code> file."},
+        {"schedulesNote", "<code>lync serve</code> runs due tasks itself, unless <code>LYN_JOBS=off</code> is in .env. Run now runs a "
+                          "task in a process of its own, and is skipped while the task runs in this server. Another server of the same app "
+                          "doesn't know of that."},
+        {"mailEmpty", "No mail yet. Mail sent with <code>mail_send(\"ann@example.com\", \"Hello\", \"Welcome\")</code> shows here, also when "
+                      "<code>lync queue:work</code> sends it."},
         {"crudAuthLabel", "Protect with <code>// @Auth</code>"},
         {"bundlePlaceholder", "{\"schema\":\"lyn-ui/v1\",\"name\":\"MyCard\",\"source\":\"// @Namespace(\\\"app.components\\\")\\n#include \\\"lyn.h\\\" ...\"}"},
         {NULL, NULL}};
@@ -222,8 +236,26 @@ char *lyn_ui_page(const char *file, const char *const *keys, const char *const *
     return b.data ? lynbuf_steal(&b) : lyn_strdup("");
 }
 
+bool lyn_env_key_is_secret(const char *k) {
+    char low[128];
+    size_t i = 0;
+    for (; k[i] && i + 1 < sizeof(low); i++) low[i] = (char)tolower((unsigned char)k[i]);
+    low[i] = '\0';
+    return strstr(low, "secret") || strstr(low, "pass") || strstr(low, "token") || strstr(low, "key") ||
+           strstr(low, "private") || strstr(low, "credential") || strstr(low, "auth") || strstr(low, "dsn");
+}
+
+bool lyn_own_path(char *out, size_t cap) {
+#if defined(__APPLE__)
+    uint32_t room = (uint32_t)cap;
+    return _NSGetExecutablePath(out, &room) == 0;
+#else
+    return snprintf(out, cap, "/proc/self/exe") < (int)cap && access(out, X_OK) == 0;
+#endif
+}
+
 /* The length of the UTF-8 character at s, or 0 when these bytes are none */
-static size_t utf8_at(const unsigned char *s, size_t left) {
+size_t lyn_utf8_at(const unsigned char *s, size_t left) {
     if (s[0] < 0x80) return 1;
     size_t n = s[0] >= 0xF0 && s[0] <= 0xF4 ? 4 : s[0] >= 0xE0 && s[0] < 0xF0 ? 3 : s[0] >= 0xC2 && s[0] < 0xE0 ? 2 : 0;
     if (!n || n > left) return 0;
@@ -236,13 +268,13 @@ static size_t utf8_at(const unsigned char *s, size_t left) {
 static char *clean_json(const LynVal *v) {
     char *js = lyn_json_stringify(v);
     size_t len = strlen(js), i = 0;
-    while (i < len) { size_t n = utf8_at((const unsigned char *)js + i, len - i); if (!n) break; i += n; }
+    while (i < len) { size_t n = lyn_utf8_at((const unsigned char *)js + i, len - i); if (!n) break; i += n; }
     if (i == len) return js;
     LynBuf b;
     lynbuf_init_cap(&b, len + 64);
     lynbuf_append(&b, js, i);
     while (i < len) {
-        size_t n = utf8_at((const unsigned char *)js + i, len - i);
+        size_t n = lyn_utf8_at((const unsigned char *)js + i, len - i);
         if (n) lynbuf_append(&b, js + i, n); else lynbuf_puts(&b, "\xEF\xBF\xBD");
         i += n ? n : 1;
     }
@@ -278,7 +310,7 @@ static LynVal *shown_cell(const char *column, const LynVal *v) {
     if (v->type != LYN_STR) return NULL;
     const unsigned char *s = (const unsigned char *)v->u.s.ptr;
     size_t len = v->u.s.len, i = 0;
-    while (i < len) { size_t n = utf8_at(s + i, len - i); if (!n) break; i += n; }
+    while (i < len) { size_t n = lyn_utf8_at(s + i, len - i); if (!n) break; i += n; }
     if (i == len) return NULL;
     char digits[24], out[160];
     int nd = snprintf(digits, sizeof(digits), "%zu", len), w = snprintf(out, sizeof(out), "binary, ");

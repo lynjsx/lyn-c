@@ -123,8 +123,8 @@ same((await get('overview', { Host: 'localhost:81', Origin: 'http://localhost:81
 for (const [what, headers] of [['Origin: null', { Origin: 'null' }], ['a page on another port of this computer', { 'Sec-Fetch-Site': 'same-site' }]]) same((await get('overview', headers)).status, 403, `${what} may not`);
 
 const MUTATIONS = ['impersonation/start', 'impersonation/stop', 'env/reveal', 'db/query', 'migrations/run', 'migrations/rollback', 'queue/work', 'queue/retry', 'queue/forget',
-  'cache/forget', 'cache/flush', 'profiler/clear', 'ui/remote/install', 'ui/add', 'ui/crud', 'ui/export', 'ui/install'];
-const READS = ['overview', 'routes', 'graph', 'services', 'middlewares', 'impersonation', 'db/tables', 'migrations', 'queue', 'cache', 'profiler', 'ui/catalog', 'diagnostics'];
+  'cache/forget', 'cache/flush', 'profiler/clear', 'ui/remote/install', 'ui/add', 'ui/crud', 'ui/export', 'ui/install', 'live/send', 'schedules/run', 'mail/clear'];
+const READS = ['overview', 'routes', 'graph', 'services', 'middlewares', 'impersonation', 'db/tables', 'migrations', 'queue', 'cache', 'profiler', 'ui/catalog', 'diagnostics', 'live', 'schedules'];
 for (const a of MUTATIONS) {
   const g = await get(a, X);
   same([g.status, g.headers.allow], [405, 'POST'], `${a} takes only a POST`);
@@ -133,7 +133,7 @@ for (const a of MUTATIONS) {
   same((await post(a, {}, { Origin: 'http://localhost:1' })).status, 403, `${a} with another Origin`);
 }
 for (const a of READS) same((await get(a)).status, 200, `${a} can be read`);
-for (const a of ['ui/remote', 'ui/remote/preview?file=price/README.md']) {
+for (const a of ['ui/remote', 'ui/remote/preview?file=price/README.md', 'mail']) {
   same((await get(a)).status, 403, `${a} without X-Lyn-Studio`);
   same((await get(a, { ...X, 'Sec-Fetch-Site': 'same-origin' })).status, 200, `${a} with it`);
 }
@@ -143,7 +143,7 @@ for (const [what, h] of [['no Sec-Fetch-Site', {}], ['same-site', { 'Sec-Fetch-S
 /* ---------------- overview ---------------- */
 const FRAMEWORK = { name: 'string', id: 'string', lang: 'string', version: 'string', fileExt: 'string', runtime: 'string', runtimeVersion: 'string', componentsRepo: 'string', keywords: ['string'] };
 const FEATURES = ('overview.summary overview.env overview.cache routes.pages routes.endpoints routes.rpc routes.services routes.playground graph auth.impersonation auth.matrix '
-  + 'auth.global auth.builtin db.tables db.sql db.migrations db.queue ui.catalog ui.remote ui.crud ui.export ui.install profiler diagnostics').split(' ');
+  + 'auth.global auth.builtin db.tables db.sql db.migrations db.queue ui.catalog ui.remote ui.crud ui.export ui.install profiler activity.live activity.schedules activity.mail diagnostics diagnostics.files').split(' ');
 const o = (await get('overview')).json;
 shape(o, { root: 'string', navigation: 'string', filesCount: 'number', componentsCount: 'number', interactiveComponentsCount: 'number', staticComponentsCount: 'number', pagesCount: 'number',
   endpointsCount: 'number', serverFunctionsCount: 'number', dbConnected: 'boolean', dbDriver: 'string', tablesCount: 'number', recentRequests: 'number', recentErrors: 'number',
@@ -153,7 +153,7 @@ same([o.framework.id, o.framework.lang, o.framework.fileExt, o.framework.runtime
 check(/^\d+\.\d+\.\d+$/.test(o.framework.version), 'the version', o.framework.version);
 check(o.framework.keywords.every(k => /^\w+$/.test(k)), 'keywords are words');
 same(o.features, FEATURES, 'every section');
-same(Object.keys(o.text).sort(), ['accountsEmpty', 'bundlePlaceholder', 'cacheEmpty', 'crudAuthLabel', 'dbNotConnected', 'envEmpty', 'middlewareEmpty', 'queueEmpty', 'queueProgressEmpty', 'rpcPlaceholder', 'servicesEmpty'], 'every text');
+same(Object.keys(o.text).sort(), ['accountsEmpty', 'bundlePlaceholder', 'cacheEmpty', 'crudAuthLabel', 'dbNotConnected', 'envEmpty', 'liveEmpty', 'liveEventsEmpty', 'mailEmpty', 'middlewareEmpty', 'queueEmpty', 'queueProgressEmpty', 'rpcPlaceholder', 'schedulesEmpty', 'schedulesNote', 'servicesEmpty'], 'every text');
 check(!/php|\$app|composer|::/i.test(JSON.stringify([o.text, o.framework])), 'no text of another language', JSON.stringify(o.text));
 same([o.pagesCount, o.endpointsCount, o.serverFunctionsCount, o.componentsCount, o.interactiveComponentsCount, o.filesCount], [2, 3, 1, 4, 1, 4], 'what the app has');
 const env = Object.fromEntries(o.env.map(e => [e.key, e]));
@@ -295,7 +295,7 @@ check(fs.readFileSync(path.join(dir, 'ui/components/MyBox.lync'), 'utf8').starts
 for (const [what, b] of Object.entries({ 'no JSON': '{', 'another schema': '{"schema":"x","name":"A","source":"x"}', 'a path as its name': JSON.stringify({ schema: 'lyn-ui/v1', name: '../../x', source: CARD }), 'a source that doesn\'t compile': JSON.stringify({ schema: 'lyn-ui/v1', name: 'Bad', source: 'LynNode Bad(void) { return <p>; }' }) }))
   same((await post('ui/install', { bundle: b })).status, 422, `a bundle with ${what}`);
 same([(await post('ui/install', {})).status, (await post('ui/install', { bundle: mine })).status], [400, 409], 'nothing, and twice');
-same((await get('diagnostics')).json, { files: 6, problems: [] }, 'diagnostics');
+same((await get('diagnostics')).json, { files: 6, problems: [], checked: ['ui/api.lync', 'ui/components/Card.lync', 'ui/components/MyBox.lync', 'ui/pages/index.lync', 'ui/pages/layout.lync', 'ui/pages/staff.lync'].map(file => ({ file, errors: 0, warnings: 0 })) }, 'diagnostics');
 
 const settle = async what => { for (let i = 0; i < 300; i++) { await sleep(100); try { if ((await ask(s, what)).status === 200) return true; } catch { /* starting again */ } } return false; };
 const crud = (await post('ui/crud', { model: 'teas' })).json;
