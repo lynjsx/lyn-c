@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ROOT, app, ask, check, done, rpc, same, serve, shape, sleep, PORT } from './lib.mjs';
+import { ROOT, app, ask, check, done, rpc, same, scripts, serve, shape, sleep, PORT } from './lib.mjs';
 
 /* The files every Lyn port serves: copied from lyn-php's src/Dev/ui, never edited here */
 const SHARED = {
@@ -96,6 +96,7 @@ const post = (action, body = {}, headers = {}) => ask(s, API + action, { method:
 const ui = name => fs.readFileSync(path.join(ROOT, 'runtime/ui', name), 'utf8');
 const page = await ask(s, '/_lyn/studio');
 same(page.text, ui('studio.html').replace('__STUDIO_GRAPH_JS__', () => ui('studio-graph.js')), 'the page is the shared file with the graph script in its place');
+same(scripts(page.text), '', 'its scripts are whole');
 same(['content-type', 'cache-control', 'x-content-type-options', 'x-frame-options', 'referrer-policy'].map(h => page.headers[h]),
   ['text/html; charset=utf-8', 'no-store', 'nosniff', 'DENY', 'no-referrer'], 'the headers of the page');
 same((await ask(s, '/_lyn/studio/')).status, 200, 'the page with a / behind it');

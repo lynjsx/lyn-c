@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -63,6 +64,14 @@ export async function serve(dir, port, options = {}) {
   }
   await s.stop();
   throw new Error(`the server of ${dir} doesn't answer:\n${s.log}`);
+}
+
+/** What is wrong with the scripts of a page, or '' (as node --check says it) */
+export function scripts(html) {
+  const all = [...html.matchAll(/<script(?![^>]*(?:src=|application\/json))[^>]*>([^]*?)<\/script>/g)].map(m => m[1]);
+  if (!all.length) return 'there is no script';
+  for (const text of all) try { new vm.Script(text); } catch (e) { return String(e.stack).slice(0, 600); }
+  return '';
 }
 
 /** A request with any header, also Host, which fetch() doesn't let through */

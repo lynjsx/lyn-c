@@ -2,7 +2,7 @@
 // of each answer, who may ask, and what an account may hand out).   node tests/test_admin.mjs
 import fs from 'node:fs';
 import path from 'node:path';
-import { ROOT, app, ask, check, done, page, rpc, run, same, serve, shape, PORT } from './lib.mjs';
+import { ROOT, app, ask, check, done, page, rpc, run, same, scripts, serve, shape, PORT } from './lib.mjs';
 
 const files = {
   'app/shop.h': `#include "lyn.h"
@@ -154,6 +154,7 @@ try {
   same(mia, '', 'a member does not sign in to the console');
   const console_ = await ask(s, '/_lyn/admin', { headers: { Cookie: ada } });
   same(console_.text, fill('admin.html', values('')), 'the console is the shared file with its placeholders filled in');
+  same([scripts(login.text), scripts(console_.text)], ['', ''], 'the scripts of both are whole');
   for (const [name, r] of [['sign-in', login], ['console', console_], ['API', await get('schema')]]) for (const [h, v] of SAFE) same(r.headers[h], v, `${name}: ${h}`);
   same((await ask(s, '/_lyn/admin/', { headers: { Cookie: ada } })).status, 200, 'with a / behind it');
   same((await ask(s, '/_lyn/admin/nothing', { headers: { Cookie: ada } })).status, 404, 'no other pages');

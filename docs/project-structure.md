@@ -90,10 +90,10 @@ one of the two, or neither.
 The standard folders are lowercase: `ui/pages`, `ui/components`. A port may keep another case only where its language has a hard
 rule that requires it.
 
-**lyn-c has no such rule.** Files are lowercase too, because a page's file name is its address: `ui/pages/price-list.lync` is
-`/price-list`. A component has the name of its function (`<Counter />` is `LynNode Counter(...)`), whatever its file is called. A
-file without `@Namespace` has none, and every file finds what is in it: two files with the same names need one, whatever their
-folders are.
+**lyn-c has no such rule.** The files of pages are lowercase too, because the file name is the address: `ui/pages/price-list.lync`
+is `/price-list`. A component has the name of its function (`<Counter />` is `LynNode Counter(...)`), whatever its file is called;
+`lync ui:add Card` writes `ui/components/Card.lync`. A file without `@Namespace` has none, and every file finds what is in it:
+two files with the same names need one, whatever their folders are.
 
 ## Compatibility
 

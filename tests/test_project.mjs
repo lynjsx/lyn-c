@@ -71,7 +71,7 @@ const own = app('project-own', {
 const moved = await run(['migrate', own]);
 check(moved.code === 0 && moved.out.includes('001_a.sql'), 'migrations: from the folder of lyn.json', moved.out);
 const added = await run(['ui:add', 'Card', own]);
-check(added.code === 0 && there(own, 'web/parts/card.lync'), 'components: ui:add writes there', added.out);
+check(added.code === 0 && there(own, 'web/parts/Card.lync'), 'components: ui:add writes there', added.out);
 s = await serve(own, PORT);
 check((await ask(s, '/')).text.includes('own'), 'pages: another folder');
 same((await ask(s, '/api/answer')).json, 42, 'bootstrap: another file ran, and only the sources are compiled');
