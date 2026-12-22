@@ -68,6 +68,14 @@ void minute(void) { note("minute"); }
 void letter(const LynVal *payload) { mail_send("ben@example.com", lyn_obj_get_str(payload, "subject", ""), "by a worker"); }
 // @Job("bytes")
 void bytes(const LynVal *payload) { (void)payload; lyn_throw(500, "${ADDRESS} password='a b' ${TOKEN}"); }
+// @Job("all_bytes")
+void all_bytes(const LynVal *payload) {
+    const LynVal *b = lyn_obj_get(payload, "bytes");
+    int same = b && b->type == LYN_STR && b->u.s.len == 256;
+    for (int i = 0; same && i < 256; i++) same = (unsigned char)b->u.s.ptr[i] == i;
+    note(same ? "bytes: whole" : "bytes: changed");
+    lyn_throw(500, "seen");
+}
 // @Job("half")
 void half(const LynVal *payload, int64_t id, const char *lease) { (void)payload; queue_progress(id, lease, 50, "at ${ADDRESS}"); }
 `.replace('#include <fcntl.h>', '#include <fcntl.h>\n#include <sys/stat.h>');
@@ -103,6 +111,16 @@ LynVal *api_huge(void) {
     free(s);
     return lyn_bool(ok);
 }
+// @Endpoint("POST", "/api/bytes")
+void api_bytes(void) {
+    char b[256];
+    for (int i = 0; i < 256; i++) b[i] = (char)i;
+    LynVal *p = lyn_obj();
+    lyn_obj_set(p, "bytes", lyn_strn(b, 256));
+    queue_push("all_bytes", p, 0, NULL);
+}
+// @Endpoint("GET", "/away")
+void away(void) { Page_redirect(req_query("to")); }
 // @Endpoint("POST", "/api/push")
 void api_push(void) { queue_push(lyn_obj_get_str(req_body(), "job", ""), req_body(), 0, NULL); }
 `,
@@ -352,6 +370,22 @@ try {
   await post('queue/work', {});
   r = await get('queue');
   same([r.json.failed.map(j => j.error_message), r.json.progress.find(p => p.name === 'bytes').error, /S3cr|tok-1234|a b'/.test(r.text)], [[why], why, false], 'one that failed for good');
+
+  await call('/api/bytes');
+  await post('queue/work', {});
+  r = await get('queue');
+  same([await sql(dir, "SELECT what FROM effects WHERE what LIKE 'bytes%'"), r.status, r.json.jobs.map(j => j.name)], ['bytes: whole', 200, ['all_bytes']], 'a job gets each of the 256 bytes that were in its payload');
+  check(r.json.jobs[0].payload.bytes.startsWith('\0\x01\x02') && r.json.jobs[0].payload.bytes.includes('~\x7f\ufffd'), 'and Studio shows those that are text', JSON.stringify(r.json.jobs[0].payload));
+
+  // -------------------------------------------------------------------------------------------------------------------
+  // No way to another site by a redirect with an address from outside
+  // -------------------------------------------------------------------------------------------------------------------
+  for (const to of ['//other.example', '/\t/other.example', '/\n/other.example', '/\r\n/other.example', '/\\other.example', '\\\\other.example', '/\t\\other.example', '\t//other.example', ' //other.example', 'http:/other.example', 'http:other.example',
+    'https://other.example', 'other.example', 'javascript:alert(1)', '/\0/other.example', '/x\r\nLocation: https://other.example']) {
+    const { headers } = await ask(s, `/away?to=${encodeURIComponent(to)}`), where = headers.location;
+    check(where === undefined || new URL(where, 'http://this.example/away').origin === 'http://this.example', `a redirect to ${JSON.stringify(to)} stays here`, where);
+  }
+  same((await ask(s, '/away?to=/tea%3Fa=1')).headers.location, '/tea?a=1', 'one to a page of this site goes there');
 
   // -------------------------------------------------------------------------------------------------------------------
   // After a restart, and without a change by all this reading

@@ -269,7 +269,8 @@ static bool ip_in_csv(const char *ip, const char *csv) {
 }
 
 char *lyn_resolve_client_ip(const char *remote_addr, const char *xff_hdr, const char *trusted_proxies_csv) {
-    const char *rem = (remote_addr && *remote_addr) ? remote_addr : "127.0.0.1";
+    const char *rem = remote_addr ? remote_addr : "";
+    if (!*rem) return lyn_strdup(""); /* nobody knows who it is: not this computer, and no proxy that somebody trusts */
     /* H-07: Only honor X-Forwarded-For when direct peer is an explicitly trusted proxy */
     if (!xff_hdr || !*xff_hdr || !ip_in_csv(rem, trusted_proxies_csv)) {
         return lyn_strdup(rem);

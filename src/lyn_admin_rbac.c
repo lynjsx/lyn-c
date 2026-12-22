@@ -493,23 +493,24 @@ static void not_found(LynHttpResponse *resp, int status, const char *what, int64
 static void api_roles(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttpResponse *resp) {
     if (!lyn_admin_method(rc, resp, "POST, DELETE")) return;
     LynDb *db = app->perms->db;
-    bool del = is_method(rc, "DELETE"), ok = true;
+    bool del = is_method(rc, "DELETE"), ok = true, open = true; /* what is checked is still so when it is changed: one transaction */
     if (!del && !json_body(rc, resp)) return;
     int64_t id = id_of(rc);
     if (del && !id) { lyn_admin_fail(resp, 400, "Role id is required"); return; }
+    if (!lyn_db_begin(db)) { finish(app, false, resp); return; }
     LynVal *all = roles(db), *keys = lyn_arr();
     const LynVal *old = id ? with_id(all, id) : NULL;
     const char *was = lyn_obj_get_str(old, "slug", "");
     if (del) {
         role_keys(old, keys);
         if (old && !may_give(app, w, keys, resp)) goto out;
-        lyn_db_begin(db);
         if (old) {
             static const char *const Q[] = {"DELETE FROM lyn_role_permissions WHERE role_name = ?", "DELETE FROM lyn_rbac_group_roles WHERE role_name = ?",
                                             "DELETE FROM lyn_user_roles WHERE role_name = ?", "DELETE FROM lyn_roles WHERE name = ?", NULL};
             for (int i = 0; Q[i]; i++) run(db, &ok, Q[i], "s", was);
             audit(app, w, &ok, "delete_role", was, "");
         }
+        open = false;
         if (finish(app, ok, resp)) lyn_admin_reply(resp, 200, ok_with("deleted", lyn_bool(old != NULL)));
         goto out;
     }
@@ -545,7 +546,6 @@ static void api_roles(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttpR
     for (size_t i = 0; i < lyn_arr_len(want); i++) add_text(keys, lyn_as_str(lyn_arr_get(want, i), ""));
     if (!may_give(app, w, keys, resp)) goto done;
 
-    lyn_db_begin(db);
     if (!old) {
         run(db, &ok, "INSERT INTO lyn_roles (name, label, description) VALUES (?, ?, ?)", "sss", slug, name, desc);
         id = lyn_db_last_insert_id(db);
@@ -566,6 +566,7 @@ static void api_roles(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttpR
         }
     }
     audit(app, w, &ok, old ? "update_role" : "create_role", slug, name);
+    open = false;
     if (finish(app, ok, resp)) {
         LynVal *now = roles(db);
         const LynVal *r = with_id(now, id);
@@ -576,6 +577,7 @@ done:
     free(name); free(given); free(desc);
     lyn_free(want);
 out:
+    if (open) lyn_db_rollback(db); /* refused */
     lyn_free(all);
     lyn_free(keys);
 }
@@ -583,21 +585,22 @@ out:
 static void api_groups(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttpResponse *resp) {
     if (!lyn_admin_method(rc, resp, "POST, DELETE")) return;
     LynDb *db = app->perms->db;
-    bool del = is_method(rc, "DELETE"), ok = true;
+    bool del = is_method(rc, "DELETE"), ok = true, open = true; /* what is checked is still so when it is changed: one transaction */
     if (!del && !json_body(rc, resp)) return;
     int64_t id = id_of(rc);
     if (del && !id) { lyn_admin_fail(resp, 400, "User group id is required"); return; }
+    if (!lyn_db_begin(db)) { finish(app, false, resp); return; }
     LynVal *all = roles(db), *list = groups(db, all), *keys = lyn_arr();
     const LynVal *old = id ? with_id(list, id) : NULL, *had = lyn_obj_get(old, "roleIds");
     for (size_t i = 0; i < lyn_arr_len(had); i++) role_keys(with_id(all, lyn_arr_get(had, i)->u.i), keys);
     if (del) {
         if (old && !may_give(app, w, keys, resp)) goto out;
-        lyn_db_begin(db);
         if (old) {
             static const char *const Q[] = {"DELETE FROM lyn_rbac_group_roles WHERE group_id = ?", "DELETE FROM lyn_rbac_group_members WHERE group_id = ?", "DELETE FROM lyn_rbac_groups WHERE id = ?", NULL};
             for (int i = 0; Q[i]; i++) run(db, &ok, Q[i], "i", id);
             audit(app, w, &ok, "delete_group", lyn_obj_get_str(old, "slug", ""), "");
         }
+        open = false;
         if (finish(app, ok, resp)) lyn_admin_reply(resp, 200, ok_with("deleted", lyn_bool(old != NULL)));
         goto out;
     }
@@ -632,7 +635,6 @@ static void api_groups(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttp
     }
     if (!may_give(app, w, keys, resp)) goto done;
 
-    lyn_db_begin(db);
     if (!old) {
         run(db, &ok, "INSERT INTO lyn_rbac_groups (name, slug, description) VALUES (?, ?, ?)", "sss", name, slug, desc);
         id = lyn_db_last_insert_id(db);
@@ -653,6 +655,7 @@ static void api_groups(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttp
         }
     }
     audit(app, w, &ok, old ? "update_group" : "create_group", slug, name);
+    open = false;
     if (finish(app, ok, resp)) {
         LynVal *now = groups(db, all);
         const LynVal *g = with_id(now, id);
@@ -663,6 +666,7 @@ done:
     free(name); free(given); free(desc);
     lyn_free(want);
 out:
+    if (open) lyn_db_rollback(db); /* refused */
     lyn_free(all);
     lyn_free(list);
     lyn_free(keys);

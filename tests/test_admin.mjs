@@ -1,8 +1,9 @@
 // The Admin Console: the shared pages and every action of their API, as docs/studio-api.md in lyn-php says (the shape
 // of each answer, who may ask, and what an account may hand out).   node tests/test_admin.mjs
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ROOT, app, ask, check, done, page, rpc, run, same, scripts, serve, shape, PORT } from './lib.mjs';
+import { ROOT, app, ask, check, done, page, rpc, run, same, scripts, serve, shape, sleep, PORT } from './lib.mjs';
 
 const files = {
   'app/shop.h': `#include "lyn.h"
@@ -311,6 +312,19 @@ try {
     check(r.status === 422 && made.status === 422 && r.json.ok === false && /^Role #.* not found\.$/.test(r.json.error), `a role that isn't there: ${JSON.stringify(bad)}`, `${r.status} ${r.text} ${made.status} ${made.text}`);
   }
   same((await get('rbac', ada)).json.groups, before, 'and no group was changed or made');
+  for (const id of [999, '999']) {
+    same((await role({ id, name: 'x', permissions: ['teas.view'] })).json, { ok: false, error: 'Role #999 not found.' }, `no role ${JSON.stringify(id)}`);
+    same((await group({ id, name: 'x', roleIds: [rid], memberIds: ['2'] })).json, { ok: false, error: 'User group #999 not found.' }, `no group ${JSON.stringify(id)}`);
+  }
+  same((await get('rbac', ada)).json.groups, before, 'and nothing was changed for these either');
+  // Another process takes the role away while this one is about to give it
+  const doomed = (await role({ name: 'Doomed' })).json.role.id, other = spawn('sqlite3', ['-batch', path.join(dir, 'database/app.sqlite')], { stdio: ['pipe', 'pipe', 'inherit'] });
+  other.stdin.write("BEGIN IMMEDIATE;\nDELETE FROM lyn_roles WHERE name = 'doomed';\nSELECT 'has it';\n");
+  await new Promise(r => other.stdout.once('data', r));
+  const late = group({ id: g1.json.group.id, name: 'Changed', roleIds: [doomed], memberIds: [] });
+  await sleep(700);
+  other.stdin.end('COMMIT;\n');
+  same([(await late).status, (await late).json?.error, (await get('rbac', ada)).json.groups], [422, `Role #${doomed} not found.`, before], 'a role is looked up and given in one transaction');
   same((await group({ id: g1.json.group.id, name: 'Night Shift', roleIds: [String(big.id)], memberIds: ['2'] })).json?.group?.roleIds, [big.id], 'an id as text is one');
   const custom = await post('rbac/permissions', { key: ' Billing.Export_Invoices ', category: 'Money' }, ada);
   same([custom.json.permission.key, custom.json.permission.label, custom.json.permission.category, custom.json.permission.isCustom, custom.json.permission.sources[0].kind], ['billing.export_invoices', 'Billing — Export Invoices', 'Money', true, 'custom'], 'a permission of its own');

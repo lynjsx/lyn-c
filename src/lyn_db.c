@@ -53,7 +53,7 @@ static void detect_tables(LynDb *db, const char *sql) {
                 char tbl[64];
                 memcpy(tbl, sql + st, j - st);
                 tbl[j - st] = '\0';
-                if (lyn_strcasecmp(tbl, "sqlite_master") != 0 && tbl[0] != '_') {
+                if (lyn_strcasecmp(tbl, "sqlite_master") != 0 && lyn_strcasecmp(tbl, "SET") != 0 /* ON CONFLICT DO UPDATE SET */ && tbl[0] != '_') {
                     db->hook(tbl, is_write, db->hook_ud);
                 }
             }

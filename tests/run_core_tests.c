@@ -41,6 +41,8 @@ static int reads_when_confined(const char *dir, const char *cxx, const char *con
     return WEXITSTATUS(st) == 255 ? -1 : WEXITSTATUS(st);
 }
 
+static void note_table(const char *table, bool is_write, void *ud) { if (is_write) lyn_arr_push(ud, lyn_str(table)); }
+
 static bool masks(const LynEnv *env, const char *text, const char *want) {
     char *got = lyn_mask_message(env, text);
     bool same = strcmp(got, want) == 0;
@@ -547,6 +549,33 @@ int main(void) {
         lyn_free(app->env.vars);
         free(app->paths);
         free(app);
+    }
+
+    /* The address of a visitor, behind a proxy or not; one that isn't known is nobody's, and no proxy's */
+    {
+        static const char *const T[][4] = {
+            {"203.0.113.5", "10.0.0.1", "", "203.0.113.5"}, {"127.0.0.1", "203.0.113.5, 10.0.0.2", "127.0.0.1, 10.0.0.2", "203.0.113.5"},
+            {"127.0.0.1", NULL, "127.0.0.1", "127.0.0.1"}, {"", "127.0.0.1", "127.0.0.1", ""}, {NULL, NULL, "", ""}, {"", "203.0.113.5", "*", ""}};
+        for (size_t i = 0; i < sizeof(T) / sizeof(*T); i++) {
+            char *ip = lyn_resolve_client_ip(T[i][0], T[i][1], T[i][2]);
+            CHECK(strcmp(ip, T[i][3]) == 0, ip);
+            free(ip);
+        }
+    }
+
+    /* A page that follows a table hears of what is written in it */
+    {
+        LynVal *seen = lyn_arr();
+        LynDb *d = lyn_db_open(":memory:");
+        lyn_free(lyn_db_query(d, "CREATE TABLE prices (id INTEGER PRIMARY KEY, n INTEGER)", NULL));
+        lyn_db_set_hook(d, note_table, seen);
+        lyn_free(lyn_db_query(d, "INSERT INTO prices VALUES (1, 2) ON CONFLICT(id) DO UPDATE SET n = excluded.n", NULL));
+        lyn_free(lyn_db_query(d, "UPDATE prices SET n = 3", NULL));
+        char *all = lyn_json_stringify(seen);
+        CHECK(strcmp(all, "[\"prices\",\"prices\"]") == 0, all);
+        free(all);
+        lyn_db_close(d);
+        lyn_free(seen);
     }
 
     lyn_db_close(db);
