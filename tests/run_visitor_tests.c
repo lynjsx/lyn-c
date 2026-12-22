@@ -72,6 +72,7 @@ static const Case AT_HOME[] = {
     {"two local proxies", {"X-Forwarded-For", "::1, 127.0.0.1:9000", "Via", "1.1 local"}},
     {"other ways to write it", {"X-Forwarded-For", " \"127.8.9.10\" ,::ffff:127.0.0.1,\t::FFFF:7f00:1, LOCALHOST"}},
     {"a list with an end missing", {"X-Forwarded-For", "127.0.0.1, "}},
+    {"parts that say nothing", {"X-Forwarded-For", ", 127.0.0.1, \"\" ,::1", "Forwarded", "for=;for=127.0.0.1"}},
     {"empty headers", {"X-Forwarded-For", "", "Via", "  "}},
 };
 
