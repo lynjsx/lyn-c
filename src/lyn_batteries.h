@@ -53,7 +53,10 @@ void    lyn_cache_free(LynCache *c);
 bool    lyn_cache_set(LynCache *c, const char *key, const LynVal *val, int ttl_sec);
 LynVal *lyn_cache_get(LynCache *c, const char *key);
 bool    lyn_cache_del(LynCache *c, const char *key);
-void    lyn_cache_flush(LynCache *c);
+bool    lyn_cache_flush(LynCache *c);
+const char *lyn_cache_store_name(const LynCache *c);
+/* Names, sizes and ends of what is cached, never the values; NULL when Redis doesn't answer */
+LynVal *lyn_cache_list(LynCache *c, size_t limit);
 
 /* ---------------- Storage (LocalDisk symlink containment H-10 + MIME H-11 + Signed URL + S3 SigV4) ---------------- */
 typedef struct {
@@ -146,6 +149,9 @@ bool    lyn_queue_fail(LynQueue *q, int64_t job_id, const char *lease, const cha
 LynVal *lyn_queue_get_job(LynQueue *q, int64_t job_id, const char *requester_id, bool is_admin);
 LynVal *lyn_queue_stats(LynQueue *q);
 LynVal *lyn_queue_list(LynQueue *q, int limit);
+/* Jobs that failed for good: they run again, or are removed. job_id 0 means all of them. How many it were. */
+int64_t lyn_queue_retry(LynQueue *q, int64_t job_id);
+int64_t lyn_queue_forget(LynQueue *q, int64_t job_id);
 
 /* ---------------- Cron Schedule (5-field + Overlap Lock) ---------------- */
 #include "lyn_cron.h"

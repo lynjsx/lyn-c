@@ -1018,6 +1018,14 @@ static void take_fl(Nd *n, const Nd *x) { if (x) { n->fl |= x->fl; n->loc |= x->
 
 static bool callable(const LynDecl *d) { return d->kind == D_FN && d->guarded; }
 
+/* The browser code of cx's component calls d; Studio shows who calls what */
+static void called_from(const Cx *cx, LynDecl *d) {
+    d->called = true;
+    if (!d->callers) d->callers = lyn_arr();
+    for (size_t i = 0; i < lyn_arr_len(d->callers); i++) if (strcmp(lyn_as_str(lyn_arr_get(d->callers, i), ""), cx->decl->qname) == 0) return;
+    lyn_arr_push(d->callers, lyn_str(cx->decl->qname));
+}
+
 /* A call by browser code of a function that runs on the server */
 static bool server_call(Res *r, Nd *n, const char *name, bool awaited) {
     Cx *cx = r->cx;
@@ -1040,7 +1048,7 @@ static bool server_call(Res *r, Nd *n, const char *name, bool awaited) {
     bool spread_ = false;
     for (int i = 0; i < n->n; i++) spread_ = spread_ || n->v[i]->k == N_SPREAD;
     if (!raw && !spread_ && n->n != take) err(cx, n->s, "CALL", "%s takes %d value%s, and here %s %d", name, take, take == 1 ? "" : "s", n->n == 1 ? "is" : "are", n->n);
-    d->called = true;
+    called_from(cx, d);
     n->str = d->wire;
     n->fl |= F_AWAIT;
     if (cx->reg) cx->reg->server = true; else cx->hserver = true;
@@ -2510,7 +2518,7 @@ static void emit_hook(Cx *cx, Stmt *x) {
             LynDecl *d = lyn_find_decl(cx->m, k->str, false, a[2][0], true);
             if (!d && !cx->m->pr->alone) { err(cx, a[2][0], "NAME", "There is no function %s", k->str); return; }
             if (d && !callable(d)) { err(cx, a[2][0], "CALL", "%s can't be called from the browser. Above it, say who may: // @Public (everybody), // @Auth (who is signed in) or // @Permission(\"...\")", k->str); return; }
-            if (d) d->called = true;
+            if (d) called_from(cx, d);
             wire = cq(cx, d ? d->wire : k->str);
         }
         OUT("LynVal *%s=lyn_rt_live(__rt,\"%s\",%s,LYN_V(%s),%s,%s);", v->name, v->js, t[0], first, wire, n > 3 ? t[3] : "NULL");

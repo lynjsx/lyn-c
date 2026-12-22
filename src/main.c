@@ -22,10 +22,10 @@ static void print_help(void) {
         "  lync compile <file.lync>                prints the C and the JavaScript made from a file\n"
         "  lync queue:work [dir] [--once]          does the jobs of the queue\n"
         "  lync queue:stats [dir]                  how many jobs wait, run, are done, failed\n"
-        "  lync migrate [dir] [--back]             runs migrations/*.sql that haven't run; --back undoes the last batch\n"
+        "  lync migrate [dir] [--back]             runs database/migrations/*.sql that haven't run; --back undoes the last batch\n"
         "  lync schedule:list [dir]                the functions with @Scheduled\n"
         "  lync ui:list                            the components of the UI kit\n"
-        "  lync ui:add <Name> [dir]                copies one into ui/components\n"
+        "  lync ui:add <Name> [dir]                copies one into the components folder\n"
         "  lync service:keygen                     keys for calls between services\n"
         "  lync split:plan [dir]                   the functions with @Service\n"
         "  lync clear [dir]                        deletes .lyn-cache\n"
@@ -68,13 +68,11 @@ static int serve(int argc, char **argv) {
         else if (argv[i][0] == '-') { fprintf(stderr, "serve doesn't know %s. Usage: lync serve [dir] [--port N] [--host ADDRESS]\n", argv[i]); return 1; }
         else dir = argv[i];
     }
-    char path[PATH_MAX], *end = NULL;
-    snprintf(path, sizeof(path), "%s/lyn.json", dir);
-    char *raw = lyn_read_file_alloc(path, NULL);
-    LynVal *cfg = raw ? lyn_json_parse(raw, NULL, 0) : NULL;
-    long n = port ? strtol(port, &end, 10) : (long)lyn_obj_get_int(cfg, "port", 8080);
-    lyn_free(cfg);
-    free(raw);
+    char *end = NULL;
+    LynPaths *pp = malloc(sizeof(LynPaths));
+    lyn_paths_resolve(dir, NULL, pp, false);
+    long n = port ? strtol(port, &end, 10) : pp->port;
+    free(pp);
     if ((port && (!*port || *end)) || n < 0 || n > 65535) { fprintf(stderr, "%s is not a port\n", port ? port : "\"port\" in lyn.json"); return 1; }
     return lyn_serve(dir, host, (int)n);
 }
@@ -119,14 +117,15 @@ static int ui_add(int argc, char **argv) {
     char *code = lyn_uikit_scaffold(name), out[PATH_MAX];
     if (!code) { fprintf(stderr, "The kit has no %s. See: lync ui:list\n", name); return 1; }
     int rc = 1;
-    if (snprintf(out, sizeof(out), "%s/ui/components", dir) >= (int)sizeof(out) - 130) fprintf(stderr, "The path is too long\n");
+    LynPaths *pp = malloc(sizeof(LynPaths));
+    lyn_paths_resolve(dir, NULL, pp, true);
+    if (snprintf(out, sizeof(out), "%s/%s.lync", pp->components, name) >= (int)sizeof(out)) fprintf(stderr, "The path is too long\n");
     else {
-        lyn_mkdir_p(out);
-        snprintf(out, sizeof(out), "%s/ui/components/%s.lync", dir, name);
         if (access(out, F_OK) == 0) fprintf(stderr, "%s is already there\n", out);
         else if (!lyn_write_file_atomic(out, code, strlen(code), 0644)) fprintf(stderr, "%s can't be written\n", out);
         else { printf("Added %s\n", out); rc = 0; }
     }
+    free(pp);
     free(code);
     return rc;
 }
@@ -134,9 +133,8 @@ static int ui_add(int argc, char **argv) {
 static int migrate(int argc, char **argv) {
     LynApp *app = open_app(argc, argv);
     if (!app) return 1;
-    char dir[PATH_MAX];
+    const char *dir = app->paths->migrations;
     bool back = flag(argc, argv, "--back");
-    snprintf(dir, sizeof(dir), "%s/migrations", app->root_dir);
     LynVal *done = app->db ? lyn_migrate_dir(app->db, dir, back) : NULL;
     if (!done) fprintf(stderr, "Nothing was changed: %s\n", app->db ? app->db->last_err : "the app has no \"database\" in lyn.json");
     for (size_t i = 0; i < lyn_arr_len(done); i++) printf("%s %s\n", back ? "undone" : "done  ", lyn_as_str(lyn_arr_get(done, i), ""));

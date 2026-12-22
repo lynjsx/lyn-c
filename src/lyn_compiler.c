@@ -926,6 +926,22 @@ static LynVal *base_of(const LynModule *m, const LynDecl *d) {
     return o;
 }
 
+/* "LynVal *order_tickets(int quantity)" */
+static LynVal *signature_of(const LynProto *p) {
+    LynBuf b;
+    lynbuf_init(&b);
+    size_t n = strlen(p->ret);
+    lynbuf_appendf(&b, "%s%s%s(", p->ret, n && p->ret[n - 1] == '*' ? "" : " ", p->name);
+    for (int i = 0; i < p->nparams; i++) {
+        size_t t = strlen(p->params[i].type);
+        lynbuf_appendf(&b, "%s%s%s%s", i ? ", " : "", p->params[i].type, t && p->params[i].type[t - 1] == '*' ? "" : " ", p->params[i].name);
+    }
+    lynbuf_puts(&b, p->nparams ? ")" : "void)");
+    LynVal *v = lyn_strn(b.data, b.len);
+    lynbuf_free(&b);
+    return v;
+}
+
 static void describe_fn(const LynModule *m, const LynDecl *d, LynVal *ast) {
     const LynVal *an = d->anns, *ep = lyn_obj_get(lyn_obj_get(an, "Endpoint"), "_args"), *ad = lyn_obj_get(an, "Admin"), *pm = lyn_obj_get(an, "Permission");
     LynVal *params = params_of(&d->proto);
@@ -955,6 +971,7 @@ static void describe_fn(const LynModule *m, const LynDecl *d, LynVal *ast) {
         LynVal *o = base_of(m, d);
         lyn_obj_set_str(o, "wire", d->wire);
         lyn_obj_set_bool(o, "browser", d->guarded && d->called);
+        lyn_obj_set(o, "signature", signature_of(&d->proto));
         lyn_obj_set(o, "params", lyn_clone(params));
         lyn_arr_push(lyn_obj_get(ast, "functions"), o);
     }
@@ -1068,12 +1085,13 @@ static LynCompileResult **compile_all(const char *root, const char *const *paths
             LynVal *f = lyn_arr_get(fns, k);
             const LynDecl *d = in_module(&pr.m[i], lyn_obj_get_str(f, "short", ""));
             lyn_obj_set_bool(f, "browser", d && d->guarded && d->called);
+            lyn_obj_set(f, "callers", d && d->callers ? lyn_clone(d->callers) : lyn_arr());
         }
         lyn_obj_set_str(out[i]->ast, "file", paths[i]);
         lyn_obj_set_str(out[i]->ast, "namespace", pr.m[i].ns);
         out[i]->ok = lyn_arr_len(out[i]->errors) == 0;
     }
-    for (size_t i = 0; i < n; i++) { for (int k = 0; k < pr.m[i].nd; k++) lyn_free(pr.m[i].d[k].anns); lyn_free(pr.m[i].anns); free(texts[i]); }
+    for (size_t i = 0; i < n; i++) { for (int k = 0; k < pr.m[i].nd; k++) { lyn_free(pr.m[i].d[k].anns); lyn_free(pr.m[i].d[k].callers); } lyn_free(pr.m[i].anns); free(texts[i]); }
     free(texts);
     free(pr.m);
     lyn_free(pr.seen);
@@ -1237,7 +1255,7 @@ LynVal *lyn_graph_files(const char *root, const char *const *paths, size_t n, co
     lyn_obj_set(out, "files", files);
     lyn_obj_set(out, "contexts", contexts);
     lyn_obj_set(out, "problems", problems);
-    for (size_t i = 0; i < n; i++) { for (int k = 0; k < pr.m[i].nd; k++) lyn_free(pr.m[i].d[k].anns); lyn_free(pr.m[i].anns); free(texts[i]); lyn_free(errs[i]); }
+    for (size_t i = 0; i < n; i++) { for (int k = 0; k < pr.m[i].nd; k++) { lyn_free(pr.m[i].d[k].anns); lyn_free(pr.m[i].d[k].callers); } lyn_free(pr.m[i].anns); free(texts[i]); lyn_free(errs[i]); }
     free(texts);
     free(errs);
     free(pr.m);

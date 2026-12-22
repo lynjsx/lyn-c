@@ -30,10 +30,35 @@ typedef struct {
     void *fn;
 } LynNativeSym;
 
+/* Where the parts of a project are (docs/project-structure.md); every path is absolute. From lyn.json's keys, with
+ * the standard defaults (ui/pages, ui/components, public, .lyn-cache, database/migrations) and the folders of older
+ * projects (bootstrap.c, migrations/, data/, src/pages) still read. */
+#define LYN_MAX_SOURCES 16
+typedef struct {
+    char   root[4096];
+    char   sources[LYN_MAX_SOURCES][4096];
+    size_t nsources;           /* 0: lyn.json names none, so every folder of the project counts */
+    char   pages[4096];        /* "" when lyn.json says "pages": false */
+    char   components[4096];
+    char   public_dir[4096];
+    char   cache[4096];
+    char   migrations[4096];
+    char   bootstrap[4096];    /* "" when there is none */
+    char   database[4096];     /* "" for one in memory */
+    char   storage[4096];      /* uploaded files */
+    char   file_cache[4096];   /* CACHE_DRIVER=file */
+    char   mail_log[4096];     /* MAIL_DRIVER=log */
+    char   navigation[8];      /* "spa" or "mpa" */
+    int    port;
+} LynPaths;
+
 /* Shared application runtime */
 struct LynApp {
     char           *root_dir;
     LynVal         *config;       /* parsed lyn.json */
+    LynPaths       *paths;        /* where pages, components, public files, migrations ... are */
+    LynVal         *last_compile; /* {durationMs, compiledFiles, totalFiles, time, timestamp}, for Studio */
+    pthread_mutex_t mu;           /* profiler_reqs */
     LynEnv          env;
     LynDb          *db;
     LynPermissions *perms;
@@ -108,6 +133,7 @@ struct LynReqCtx {
     int         depth;
     bool        too_deep;
     bool        dev;
+    LynVal     *route_info;   /* for Studio's profiler: {kind, pattern, handler, params} of what answers */
     int         retry_after;
     int         err_status;
     char        err_msg[512];
@@ -143,7 +169,7 @@ bool    lyn_app_accounts_table(const LynApp *app, char out[97]);
 char   *lyn_app_css_version(const LynApp *app);
 char   *lyn_render_component(LynReqCtx *rc, const char *comp_name, const LynVal *props, const char *children_html);
 char   *lyn_render_page(LynReqCtx *rc, const char *comp_name, const LynVal *props, const char *children_html);
-/* "navigation": "spa" in lyn.json */
+/* "navigation": "spa" in lyn.json; without the key every link loads a whole page */
 bool    lyn_app_is_spa(const LynApp *app);
 char   *lyn_render_document(LynReqCtx *rc, const char *body_html);
 

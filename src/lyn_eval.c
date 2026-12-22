@@ -7,6 +7,7 @@
 #include "lyn_runtime_files.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -252,6 +253,7 @@ void lyn_req_free(LynReqCtx *rc) {
     lyn_ctx_free(&rc->ctx);
     lyn_free(rc->user);
     lyn_free(rc->used_comps);
+    lyn_free(rc->route_info);
     memset(rc, 0, sizeof(*rc));
 }
 
@@ -500,9 +502,8 @@ char *lyn_render_page(LynReqCtx *rc, const char *comp_name, const LynVal *props,
 
 char *lyn_app_css_version(const LynApp *app) {
     if (!app || !app->root_dir) return lyn_strdup("0");
-    char pub[512];
-    const char *pdir = app->config ? lyn_obj_get_str(app->config, "public", "public") : "public";
-    snprintf(pub, sizeof(pub), "%s/%s/style.css", app->root_dir, pdir);
+    char pub[PATH_MAX + 16];
+    snprintf(pub, sizeof(pub), "%s/style.css", app->paths ? app->paths->public_dir : app->root_dir);
     struct stat st;
     if (stat(pub, &st) == 0) {
         char buf[64];
@@ -513,7 +514,7 @@ char *lyn_app_css_version(const LynApp *app) {
 }
 
 bool lyn_app_is_spa(const LynApp *app) {
-    return app && app->config && strcmp(lyn_obj_get_str(app->config, "navigation", ""), "spa") == 0;
+    return app && app->paths && strcmp(app->paths->navigation, "spa") == 0;
 }
 
 static void script_tag(LynBuf *b, const char *file) {

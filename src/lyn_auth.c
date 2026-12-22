@@ -43,11 +43,13 @@ static void parse_dotenv(LynVal *vars, const char *path) {
     free(txt);
 }
 
-void lyn_env_init(LynEnv *e, const char *project_dir) {
+void lyn_env_init(LynEnv *e, const char *project_dir) { lyn_env_init_in(e, project_dir, NULL); }
+
+void lyn_env_init_in(LynEnv *e, const char *project_dir, const char *cache_dir) {
     memset(e, 0, sizeof(*e));
     e->vars = lyn_obj();
     if (project_dir && *project_dir) {
-        char p[1024];
+        char p[4200];
         snprintf(p, sizeof(p), "%s/.env", project_dir);
         parse_dotenv(e->vars, p);
     }
@@ -59,9 +61,10 @@ void lyn_env_init(LynEnv *e, const char *project_dir) {
     } else if (!e->is_prod) {
         /* Development without a key: a random one, kept in the project's cache folder so that a
          * restart doesn't sign everybody out. Only this account can read it. */
-        char kp[1200] = "";
+        char kp[4200] = "";
         if (project_dir && *project_dir) {
-            snprintf(kp, sizeof(kp), "%s/.lyn-cache/dev-key", project_dir);
+            if (cache_dir) snprintf(kp, sizeof(kp), "%s/dev-key", cache_dir);
+            else snprintf(kp, sizeof(kp), "%s/.lyn-cache/dev-key", project_dir);
             char *k = lyn_read_file_alloc(kp, NULL);
             if (k && strlen(k) == 64) e->app_key = k; else free(k);
         }
