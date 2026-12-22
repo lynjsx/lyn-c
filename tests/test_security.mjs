@@ -69,7 +69,7 @@ LynVal *watch(void) {
     return lyn_int(queue_push("a_job", lyn_obj(), 0, "3"));
 }
 ${endpoint('apiOpen', '// @Endpoint("GET", "/api/open")\n')}${endpoint('apiSave', '// @Endpoint("POST", "/api/save")\n// @Auth\n')}${endpoint('apiStaff', '// @Endpoint("GET", "/api/staff")\n// @Auth("staff")\n')}${endpoint('apiPerm', '// @Endpoint("GET", "/api/perm")\n// @Permission("reports.see")\n')}${endpoint('apiBusy', '// @Endpoint("GET", "/api/busy")\n// @RateLimit(3, 60)\n')}`,
-  'bootstrap.c': `#include "lyn.h"
+  'app/boot.c': `#include "lyn.h"
 void lyn_app_bootstrap(LynApp *app) {
     db_exec("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, role TEXT, password_hash TEXT, api_token TEXT);"
             "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT);", NULL);
@@ -178,7 +178,7 @@ try {
   for (const bad of [other.slice(0, -2) + (other.endsWith('A') ? 'BB' : 'AA'), other.replace(/=.*/, '=x'), other.replace(/=.*/, '=' + 'a'.repeat(5000))]) same(await canSave(bad), 401, 'a changed cookie is nothing');
   await rpc(s, 'newPassword');
   same(await canSave(other), 401, 'a changed password ends the sessions made with the old one');
-  const sql = (...q) => run(['-batch', path.join(dir, 'data/app.sqlite'), '.timeout 5000', ...q], { bin: 'sqlite3' });
+  const sql = (...q) => run(['-batch', path.join(dir, 'database/app.sqlite'), '.timeout 5000', ...q], { bin: 'sqlite3' });
   const sam2 = await as(s, 2);
   same((await rpc(s, 'forStaff', [], sam2)).status, 200, 'staff before');
   await sql("UPDATE users SET role='member' WHERE id=2");
@@ -268,7 +268,7 @@ try {
     const r = await post(s, '/_lyn/studio/api/env/reveal', { key: 'LONG_API_KEY' }, { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json', ...h });
     check(r.status === 403 && !r.text.includes('0123456789'), `env/reveal with ${what}`, `${r.status} ${r.text}`);
   }
-  for (const file of ['.env', 'bootstrap.c', '../secret.lync', '/etc/passwd', 'lyn.json']) same((await studio('ui/export', { file })).status, 404, `no export of ${file}`);
+  for (const file of ['.env', 'app/boot.c', '../secret.lync', '/etc/passwd', 'lyn.json']) same((await studio('ui/export', { file })).status, 404, `no export of ${file}`);
   for (const q of ['DELETE FROM notes', 'SELECT 1; DELETE FROM notes', 'WITH a AS (SELECT 1) DELETE FROM notes', 'SELECT * FROM lyn_sessions', 'SELECT * FROM LYN_SESSIONS', "ATTACH 'x' AS y", 'PRAGMA journal_mode=DELETE'])
     same((await studio('db/query', { sql: q })).status, 403, `not run: ${q}`);
   check((await sql('SELECT COUNT(*) FROM notes')).out.trim() === '7', 'the notes are still there');
@@ -314,7 +314,7 @@ try {
   same([a.status, await open(a.cookie)], [200, 200], 'an administrator signs in there');
   check(!/password|scrypt|pbkdf|TOKEN-/.test(a.text), 'the answer holds no password', a.text);
   same([(await enter('max@x.y', 'right-password')).status, (await enter('ann@x.y', 'wrong')).status, (await enter('nobody@x.y', 'wrong')).status], [403, 401, 401], 'a manager or a wrong password does not');
-  const sqlp = q => run(['-batch', path.join(dir, 'data/app.sqlite'), '.timeout 5000', q], { bin: 'sqlite3' });
+  const sqlp = q => run(['-batch', path.join(dir, 'database/app.sqlite'), '.timeout 5000', q], { bin: 'sqlite3' });
   await sqlp("UPDATE users SET role='member' WHERE id=1");
   same(await open(a.cookie), 403, 'who is no administrator any more is out at once');
   await sqlp("UPDATE users SET role='admin' WHERE id=1");
@@ -347,24 +347,24 @@ fs.symlinkSync(path.join(dir, '.env'), path.join(dir, 'public/link.txt'));
 s = await serve(dir, PORT, { env: { LYN_JOBS: 'off' } });
 try {
   same((await ask(s, '/ok.txt')).text, 'OK', 'a public file');
-  for (const u of ['/.env', '/../.env', '/%2e%2e/.env', '/..%2f.env', '/.hidden', '/link.txt', '/%2ehidden', '/ok.txt%00.html', '/lyn.json', '/data/app.sqlite', '/bootstrap.c', '/ui/actions.lync', '/_lyn/../.env', '/_lyn/assets/../../lyn.json', '/%252e%252e/.env'])
+  for (const u of ['/.env', '/../.env', '/%2e%2e/.env', '/..%2f.env', '/.hidden', '/link.txt', '/%2ehidden', '/ok.txt%00.html', '/lyn.json', '/database/app.sqlite', '/app/boot.c', '/ui/actions.lync', '/_lyn/../.env', '/_lyn/assets/../../lyn.json', '/%252e%252e/.env'])
     { const r = await ask(s, u); check(r.status >= 400 && !/SECRET_IN_ENV|HIDDEN|SQLite/.test(r.text), `not served: ${u}`, `${r.status} ${r.text.slice(0, 60)}`); }
 } finally { await s.stop(); }
 
 // ---- migrations ----
 const mig = app('migrations', {
   'ui/pages/index.lync': page('Index', ''),
-  'migrations/001_a.sql': "CREATE TABLE a (x TEXT);\nINSERT INTO a VALUES ('one; two');\n-- down\nDROP TABLE a;\n",
-  'migrations/002_b.sql': 'CREATE TABLE b (x TEXT);\n-- down\nDROP TABLE b;\n',
+  'database/migrations/001_a.sql': "CREATE TABLE a (x TEXT);\nINSERT INTO a VALUES ('one; two');\n-- down\nDROP TABLE a;\n",
+  'database/migrations/002_b.sql': 'CREATE TABLE b (x TEXT);\n-- down\nDROP TABLE b;\n',
 });
-const tables = async () => (await run(['-batch', path.join(mig, 'data/app.sqlite'), "SELECT group_concat(name) FROM (SELECT name FROM sqlite_master WHERE type='table' AND name IN ('a','b','c') ORDER BY name)"], { bin: 'sqlite3' })).out.trim();
+const tables = async () => (await run(['-batch', path.join(mig, 'database/app.sqlite'), "SELECT group_concat(name) FROM (SELECT name FROM sqlite_master WHERE type='table' AND name IN ('a','b','c') ORDER BY name)"], { bin: 'sqlite3' })).out.trim();
 same([(await run(['migrate', mig])).code, await tables()], [0, 'a,b'], 'migrate runs what has not run');
 check(/Nothing to do/.test((await run(['migrate', mig])).out), 'and not twice');
-fs.writeFileSync(path.join(mig, 'migrations/003_c.sql'), 'CREATE TABLE c (x TEXT);\nCREATE TABLE a (x TEXT);\n');
+fs.writeFileSync(path.join(mig, 'database/migrations/003_c.sql'), 'CREATE TABLE c (x TEXT);\nCREATE TABLE a (x TEXT);\n');
 const broken = await run(['migrate', mig]);
 check(broken.code === 1 && /003_c\.sql.*already exists/.test(broken.out), 'a mistake is named', broken.out);
 same(await tables(), 'a,b', 'and leaves nothing half done');
-fs.rmSync(path.join(mig, 'migrations/003_c.sql'));
+fs.rmSync(path.join(mig, 'database/migrations/003_c.sql'));
 same([(await run(['migrate', mig, '--back'])).code, await tables()], [0, ''], 'migrate --back undoes the last batch');
 
 // ---- what isn't understood is refused, not ignored ----

@@ -17,7 +17,7 @@ fs.mkdirSync(TMP, { recursive: true });
 export function app(name, files, config = {}) {
   const dir = path.join(TMP, name);
   fs.rmSync(dir, { recursive: true, force: true });
-  for (const [file, text] of Object.entries({ 'lyn.json': JSON.stringify({ name, database: 'data/app.sqlite', ...config }), ...files })) {
+  for (const [file, text] of Object.entries({ 'lyn.json': JSON.stringify({ name, database: 'database/app.sqlite', ...config }), ...files })) {
     fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
     fs.writeFileSync(path.join(dir, file), text);
   }

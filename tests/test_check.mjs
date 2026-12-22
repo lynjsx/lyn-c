@@ -84,16 +84,16 @@ for (const name of kit) { const r = await run(['ui:add', name, dir]); check(r.co
 const all = await run(['check', dir]);
 check(all.code === 0, 'the whole kit compiles', all.out);
 check((await run(['ui:add', kit[0] || 'x', dir])).code !== 0, 'ui:add leaves a file that exists alone');
-// ---- bootstrap.c: what it has runs, however it is written; without its function it is an error ----
-const boot = text => app('check-boot', { 'ui/pages/index.lync': right['ui/pages/index.lync'], 'bootstrap.c': `#include "lyn.h"\n#include <stdio.h>\n${text}\n` });
+// ---- app/boot.c: what it has runs, however it is written; without its function it is an error ----
+const boot = text => app('check-boot', { 'ui/pages/index.lync': right['ui/pages/index.lync'], 'app/boot.c': `#include "lyn.h"\n#include <stdio.h>\n${text}\n` });
 for (const [what, head] of Object.entries({ 'with LynApp *': '(LynApp *app)', 'with spaces': ' ( LynApp * app )', 'without a parameter': '(void)', 'over lines': '(\n    LynApp *app\n)\n' })) {
   const r = await run(['list', boot(`void lyn_app_bootstrap${head} { puts("STARTED"); }`)]);
   check(r.code === 0 && r.out.includes('STARTED'), `bootstrap ${what} runs`, r.out);
 }
 const none = await run(['check', boot('// void lyn_app_bootstrap(LynApp *app) { }\nvoid start(LynApp *app) { (void)app; }')]);
-check(none.code === 1 && /bootstrap\.c:1: This file has no void lyn_app_bootstrap/.test(none.out), 'bootstrap.c without its function is an error', none.out);
+check(none.code === 1 && /app\/boot\.c:1: This file has no void lyn_app_bootstrap/.test(none.out), 'app/boot.c without its function is an error', none.out);
 const shared = await run(['check', boot('int shared(int n) { return n + 1; }')]);
-check(shared.code === 0, 'bootstrap.c with functions for the pages only is fine', shared.out);
+check(shared.code === 0, 'app/boot.c with functions for the pages only is fine', shared.out);
 const typo = await run(['check', boot('void lyn_bootstrap(void) { }')]);
 check(typo.code === 1 && /has no void lyn_app_bootstrap/.test(typo.out), 'a name that is almost right is an error', typo.out);
 done('Check');

@@ -184,7 +184,7 @@ int main(void) {
          "    return <span>{packs} in the basket</span>;\n"
          "}\n"},
         {"ui/components/broken.lync", "#include \"lyn.h\"\nLynNode Fine(void) { return <p>ok</p>; }\nLynNode Broken(void) { return <div><p>never closed</div>; }\n"},
-        {"bootstrap.c", "#include \"lyn.h\"\nvoid lyn_app_bootstrap(LynApp *app) { (void)app; context_set_val(\"user\", lyn_str(\"Ann\")); }\n"},
+        {"app/boot.c", "#include \"lyn.h\"\nvoid lyn_app_bootstrap(LynApp *app) { (void)app; context_set_val(\"user\", lyn_str(\"Ann\")); }\n"},
         {NULL, NULL}};
     for (int i = 0; GRAPH[i][0]; i++) {
         char path[700], dir[700];
@@ -231,7 +231,7 @@ int main(void) {
     char *xj = lyn_json_stringify(lyn_obj_get(graph, "contexts"));
     CHECK(strcmp(xj, "[{\"id\":\"client:basket\",\"key\":\"basket\",\"kind\":\"client\",\"default\":\"0\",\"readers\":[\"BasketButton\",\"BasketBadge\"],\"writers\":[\"BasketButton\"]},"
                      "{\"id\":\"client:theme\",\"key\":\"theme\",\"kind\":\"client\",\"default\":\"\\\"light\\\"\",\"readers\":[\"Layout\"],\"writers\":[]},"
-                     "{\"id\":\"server:user\",\"key\":\"user\",\"kind\":\"server\",\"default\":null,\"readers\":[\"Index\"],\"writers\":[\"bootstrap.c\"]}]") == 0, xj);
+                     "{\"id\":\"server:user\",\"key\":\"user\",\"kind\":\"server\",\"default\":null,\"readers\":[\"Index\"],\"writers\":[\"app/boot.c\"]}]") == 0, xj);
     free(xj);
     const LynVal *probs = lyn_obj_get(graph, "problems");
     CHECK(lyn_arr_len(probs) == 1 && strcmp(lyn_obj_get_str(lyn_arr_get(probs, 0), "file", ""), "ui/components/broken.lync") == 0 && lyn_obj_get_int(lyn_arr_get(probs, 0), "line", 0) == 3, "Graph: the markup that can't be read is a problem, the rest is drawn");

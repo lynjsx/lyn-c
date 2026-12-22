@@ -46,7 +46,7 @@ LynVal *addJobs(void) { for (int i = 0; i < 60; i++) queue_push("note", lyn_arr1
 // @Job("note")
 LynVal *noteJob(LynReqCtx *rc, const LynVal *payload, int64_t id, const char *lease) { (void)rc; (void)payload; (void)lease; db_exec("INSERT INTO runs (n) VALUES (?)", lyn_arr1(lyn_int(id))); return lyn_str("done"); }
 `,
-  'bootstrap.c': `#include "lyn.h"
+  'app/boot.c': `#include "lyn.h"
 void lyn_app_bootstrap(LynApp *app) {
     (void)app;
     db_exec("CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, name TEXT); CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY, n TEXT);", NULL);
@@ -55,7 +55,7 @@ void lyn_app_bootstrap(LynApp *app) {
 `,
 };
 const dir = app('server', files);
-const sql = async q => (await run(['-batch', path.join(dir, 'data/app.sqlite'), '.timeout 5000', q], { bin: 'sqlite3' })).out.trim();
+const sql = async q => (await run(['-batch', path.join(dir, 'database/app.sqlite'), '.timeout 5000', q], { bin: 'sqlite3' })).out.trim();
 
 let s = await serve(dir, PORT, { env: { LYN_JOBS: 'off' } });
 try {

@@ -90,7 +90,7 @@ LynNode Door(void) { return <button onClick={() => { enter(); }}>in</button>; }
 // @Init
 void roles(LynApp *app) { (void)app; lyn_perms_define_role(app->perms, "admin", "Admin"); lyn_perms_grant_role(app->perms, "admin", "secrets.see"); lyn_perms_assign_user_role(app->perms, "1", "admin"); }
 `,
-}, { database: 'data/app.sqlite' });
+}, { database: 'database/app.sqlite' });
 
 let s, browser;
 try {
