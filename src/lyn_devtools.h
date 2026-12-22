@@ -72,10 +72,6 @@ void lyn_studio_ui(LynApp *app, LynReqCtx *rc, const char *action, LynHttpRespon
 /* What `lync studio:demo <dir>` does: Studio starts it for ui/remote/demo */
 int lyn_studio_print_demo(const char *dir);
 
-/* How the Online Explorer GETs a URL (curl by default; tests set their own): the HTTP status, 0 without an answer */
-typedef int (*LynFetcher)(const char *url, LynBuf *out);
-void lyn_remote_set_fetcher(LynFetcher f);
-
 /* Up to limit accounts, without secrets; [] without a table */
 LynVal *lyn_accounts_list(const LynApp *app, int limit);
 

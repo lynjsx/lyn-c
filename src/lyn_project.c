@@ -77,11 +77,6 @@ static void sort_once(LynVal *paths) {
     paths->u.a.len = w;
 }
 
-void lyn_source_files(const char *dir, LynVal *out_paths) {
-    scan_ext_files(dir, ".lync", out_paths, false);
-    sort_once(out_paths);
-}
-
 void lyn_project_sources(const LynPaths *p, LynVal *out_paths) {
     if (!p->nsources) scan_ext_files(p->root, ".lync", out_paths, false);
     for (size_t i = 0; i < p->nsources; i++) scan_ext_files(p->sources[i], ".lync", out_paths, true);
@@ -134,8 +129,25 @@ static void notice(const char *root, const char *msg) {
     if (first) fprintf(stderr, "[lyn] %s\n", msg);
 }
 
-/* A key of lyn.json that holds something else than it takes, by its name: the default is used, and the rest counts */
-static void check_types(const char *root, const LynVal *config) {
+static void add_error(LynVal *errors, const char *code, const char *file, int64_t line, const char *msg);
+
+/* Some Windows editors put a BOM before the text */
+static const char *after_bom(const char *text) { return strncmp(text, "\xEF\xBB\xBF", 3) == 0 ? text + 3 : text; }
+
+/* The line of lyn.json a key is on */
+static int64_t key_line(const char *json, const char *key) {
+    char quoted[64];
+    snprintf(quoted, sizeof(quoted), "\"%s\"", key);
+    const char *at = json ? strstr(json, quoted) : NULL;
+    int64_t line = 1;
+    for (const char *p = json; at && p < at; p++) line += *p == '\n';
+    return line;
+}
+
+/* A key of lyn.json that holds something else than it takes, by its name. lync check takes it for an error; the server says
+ * it, uses the default, and the rest counts. Only "sources" and "bootstrap" are errors there too: an app without its
+ * bootstrap would run without its sign-in and access rules. */
+static void check_types(const char *root, const LynVal *config, const char *json, bool check, LynVal *errors) {
     static const struct { const char *in, *key, *takes, *kinds; } KEYS[] = { /* kinds: s text, b true/false, f false, l a list, o an object, n a port */
         {NULL, "name", "text", "s"}, {NULL, "sources", "a list of folders", "slo"}, {NULL, "pages", "a folder, or false for none", "sf"},
         {NULL, "components", "a folder", "s"}, {NULL, "public", "a folder", "s"}, {NULL, "cache", "a folder", "s"},
@@ -143,7 +155,7 @@ static void check_types(const char *root, const LynVal *config) {
         {NULL, "db", "a file, or \":memory:\"", "s"}, {NULL, "migrations", "a folder", "s"}, {NULL, "port", "a whole number from 0 to 65535", "n"},
         {NULL, "lang", "text", "s"}, {NULL, "sessionCookie", "text", "s"}, {NULL, "cc", "a list of compiler arguments", "l"},
         {NULL, "auth", "an object", "o"}, {NULL, "admin", "an object", "o"}, {"auth", "table", "text", "s"}, {"auth", "id", "text", "s"},
-        {"admin", "title", "text", "s"}, {"admin", "permission", "text", "s"}, 
+        {"admin", "title", "text", "s"}, {"admin", "permission", "text", "s"},
         {"admin", "autoDiscover", "true or false", "b"}, {"admin", "includeAll", "true or false", "b"}, {NULL, NULL, NULL, NULL}};
     char msg[300];
     for (int i = 0; KEYS[i].key; i++) {
@@ -153,10 +165,15 @@ static void check_types(const char *root, const LynVal *config) {
         bool ok = (v->type == LYN_STR && strchr(k, 's')) || (v->type == LYN_ARR && strchr(k, 'l')) || (v->type == LYN_OBJ && strchr(k, 'o'))
                || (v->type == LYN_BOOL && (strchr(k, 'b') || (!v->u.b && strchr(k, 'f')))) || (v->type == LYN_INT && v->u.i >= 0 && v->u.i <= 65535 && strchr(k, 'n'));
         for (size_t j = 0; ok && v->type == LYN_ARR && j < v->u.a.len; j++) ok = v->u.a.items[j]->type == LYN_STR;
+        if (ok && strcmp(KEYS[i].key, "navigation") == 0) ok = !v->u.s.len || strcmp(v->u.s.ptr, "spa") == 0 || strcmp(v->u.s.ptr, "mpa") == 0 || strcmp(v->u.s.ptr, "ssr") == 0; /* "ssr" is "mpa" */
         if (ok) continue;
-        snprintf(msg, sizeof(msg), "lyn.json: \"%s%s%s\" has to be %s: %s", KEYS[i].in ? KEYS[i].in : "", KEYS[i].in ? "." : "", KEYS[i].key, KEYS[i].takes,
-                 v->type == LYN_ARR && strchr(k, 'l') ? "what isn't text in it is left out" : "it is ignored");
-        notice(root, msg);
+        char file[PATH_MAX + 16];
+        snprintf(file, sizeof(file), "%s/lyn.json", root);
+        bool stops = check || strcmp(KEYS[i].key, "sources") == 0 || strcmp(KEYS[i].key, "bootstrap") == 0;
+        snprintf(msg, sizeof(msg), "%s\"%s%s%s\" has to be %s%s", stops ? "" : "lyn.json: ", KEYS[i].in ? KEYS[i].in : "", KEYS[i].in ? "." : "", KEYS[i].key, KEYS[i].takes,
+                 stops ? "" : v->type == LYN_ARR && strchr(k, 'l') ? ": what isn't text in it is left out" : ": it is ignored");
+        if (stops) add_error(errors, "CONFIG", file, key_line(json, KEYS[i].key), msg);
+        else notice(root, msg);
     }
     const LynVal *src = lyn_obj_get(config, "sources");
     if (src && (src->type == LYN_ARR ? src->u.a.len : src->type == LYN_OBJ ? src->u.o.len : 0) > LYN_MAX_SOURCES) {
@@ -167,7 +184,7 @@ static void check_types(const char *root, const LynVal *config) {
 }
 
 void lyn_paths_resolve(const char *root, const LynVal *config, LynPaths *p, bool notices) {
-    char tmp[PATH_MAX + 64], msg[600];
+    char tmp[PATH_MAX + 64];
     memset(p, 0, sizeof(*p));
     snprintf(p->root, sizeof(p->root), "%s", root);
     size_t rl = strlen(p->root);
@@ -177,12 +194,11 @@ void lyn_paths_resolve(const char *root, const LynVal *config, LynPaths *p, bool
     if (!config) {
         snprintf(tmp, sizeof(tmp), "%s/lyn.json", root);
         char *raw = lyn_read_file_alloc(tmp, NULL);
-        own = raw ? lyn_json_parse(raw, NULL, 0) : NULL;
+        own = raw ? lyn_json_parse(after_bom(raw), NULL, 0) : NULL;
         free(raw);
         config = own;
     }
     if (config && config->type != LYN_OBJ) config = NULL;
-    if (notices) check_types(root, config);
 #define SOURCE(v) do { if (*(v) && p->nsources < LYN_MAX_SOURCES) project_path(root, v, p->sources[p->nsources++], sizeof(p->sources[0])); } while (0)
 #define KEY(k, dflt, out) do { const char *v_ = lyn_obj_get_str(config, k, ""); project_path(root, *v_ ? v_ : dflt, out, sizeof(out)); } while (0)
 
@@ -237,11 +253,7 @@ void lyn_paths_resolve(const char *root, const LynVal *config, LynPaths *p, bool
     if (*db && strcmp(db, ":memory:") != 0) project_path(root, db, p->database, sizeof(p->database));
 
     const char *nav = lyn_obj_get_str(config, "navigation", "mpa");
-    if (notices && strcmp(nav, "spa") != 0 && strcmp(nav, "mpa") != 0 && strcmp(nav, "ssr") != 0) {
-        snprintf(msg, sizeof(msg), "lyn.json: \"navigation\" is \"spa\" or \"mpa\", not \"%.40s\": \"mpa\" is used", nav);
-        notice(root, msg);
-    }
-    snprintf(p->navigation, sizeof(p->navigation), "%s", strcmp(nav, "spa") == 0 ? "spa" : "mpa"); /* "ssr" is "mpa" */
+    snprintf(p->navigation, sizeof(p->navigation), "%s", strcmp(nav, "spa") == 0 ? "spa" : "mpa");
     int64_t port = lyn_obj_get_int(config, "port", 8080);
     p->port = port >= 0 && port <= 65535 ? (int)port : -1;
 
@@ -848,9 +860,11 @@ static LynApp *new_app(const char *root_dir, bool check, LynVal *errors) {
     snprintf(path, sizeof(path), "%.*s/lyn.json", PATH_MAX - 16, app->root_dir);
     char *raw = lyn_read_file_alloc(path, NULL);
     if (raw) {
+        const char *json = after_bom(raw);
         why[0] = '\0';
-        app->config = lyn_json_parse(raw, why, sizeof(why));
+        app->config = lyn_json_parse(json, why, sizeof(why));
         if (!app->config || app->config->type != LYN_OBJ) add_error(errors, "CONFIG", path, 1, *why ? why : "lyn.json must hold an object {...}");
+        else check_types(app->root_dir, app->config, json, check, errors);
         free(raw);
     }
     if (!app->config || app->config->type != LYN_OBJ) { lyn_free(app->config); app->config = lyn_obj(); }

@@ -6,7 +6,7 @@ import http from 'node:http';
 import { networkInterfaces } from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import { LYNC, PORT, ROOT, TMP, app, ask, check, done, page, rpc, run, same, serve, shape, sleep } from './lib.mjs';
+import { LYNC, PORT, ROOT, TMP, app, ask, check, done, hub, page, rpc, run, same, serve, shape, sleep } from './lib.mjs';
 
 const H = '#include "lyn.h"\n';
 const INDEX = H + page('Index', '    return <main><h1>Home</h1></main>;');
@@ -59,17 +59,7 @@ void lyn_app_bootstrap(LynApp *app) {
   'ui/jobs.lync': `${H}// @Job("fail")\nLynVal *fail(void) { lyn_throw(500, "No ink"); return NULL; }\n// @Admin(title="Rows", type="form")\nLynVal *rows(const char *name) { return lyn_str(name); }\n`,
   '.env': 'APP_KEY=' + 'k'.repeat(40) + '\r\nCRLF_VALUE=windows\r\nAPI_TOKEN="a \'quoted\' </script> \u2615 value"\r\nEMPTY=\r\n',
 };
-// No test asks GitHub: a program named curl, in front of the real one, gives the answers that stand in a file
-const bin = path.join(TMP, 'edge-bin'), answers = path.join(TMP, 'edge-bin.json');
-fs.mkdirSync(bin, { recursive: true });
-fs.writeFileSync(answers, '{}');
-fs.writeFileSync(path.join(bin, 'curl'), `#!${process.execPath}
-const url = process.argv[process.argv.length - 1], hub = JSON.parse(require('fs').readFileSync(${JSON.stringify(answers)}));
-const [status, text] = hub[url] ?? [404, '{"message":"Not Found"}'];
-if (status === 0) process.exit(7);
-process.stdout.write(text + '\\n' + status);
-`, { mode: 0o755 });
-const OFFLINE = { PATH: `${bin}:${process.env.PATH}`, LYN_JOBS: 'off' };
+const github = hub('edge'), OFFLINE = { ...github.env, LYN_JOBS: 'off' }; // no test asks GitHub
 
 const dir = app('edge', files, { auth: { table: 'users' } });
 fs.writeFileSync(path.join(dir, 'lyn.json'), fs.readFileSync(path.join(dir, 'lyn.json'), 'utf8').replaceAll(',', ',\r\n'));
@@ -250,7 +240,7 @@ try {
 // ---------------------------------------------------------------------------------------------------------------------
 // Demos from a repository, and GitHub on a bad day
 // ---------------------------------------------------------------------------------------------------------------------
-const hub = app('edge-hub', { 'ui/pages/index.lync': INDEX });
+const site = app('edge-hub', { 'ui/pages/index.lync': INDEX });
 const SHA = 'c'.repeat(40);
 const RAW = f => `https://raw.githubusercontent.com/a/b/${SHA}/${f}`, TIP = 'https://api.github.com/repos/a/b/commits/main';
 const DEMO = body => `${H}// @Use("x")\n${body}`;
@@ -262,9 +252,9 @@ const world = {
   [RAW('Endless.lync')]: [200, DEMO('LynNode Demo(void) {\n    volatile int go = 1;\n    while (go) { }\n    return <p></p>;\n}\n')],
   [RAW('Big.lync')]: [200, DEMO('LynNode Demo(void) {\n    char *b = calloc(1, 6000001);\n    if (b) memset(b, 65, 6000000);\n    LynVal *t = lyn_str(b);\n    free(b);\n    return <p>{t}</p>;\n}\n')],
 };
-const tell = more => fs.writeFileSync(answers, JSON.stringify({ ...world, ...more }));
+const tell = more => github.tell({ ...world, ...more });
 tell({});
-s = await serve(hub, PORT, { env: { ...OFFLINE, AWS_SECRET: 'aws-hush' } });
+s = await serve(site, PORT, { env: { ...OFFLINE, AWS_SECRET: 'aws-hush' } });
 try {
   const frame = { 'Sec-Fetch-Site': 'same-origin' }, demo = f => get(`ui/remote/demo?repo=a/b&file=Tag.lync&demo=${f}.lync`, frame);
   const SAFE = { 'content-security-policy': "sandbox allow-scripts; frame-ancestors 'self'; form-action 'none'; base-uri 'none'", 'x-frame-options': 'SAMEORIGIN', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' };
@@ -276,7 +266,7 @@ try {
   for (const t of inline) { let why = ''; try { new vm.Script(t); } catch (e) { why = String(e); } same(why, '', 'each of them whole'); }
   for (const [what, r] of [['a missing file', await demo('Nope')], ['no parameters', await get('ui/remote/demo', frame)], ['no repository', await get('ui/remote/demo?repo=../x&file=a.lync&demo=b.lync', frame)]]) same([r.status >= 400, headers(r), r.headers['content-type']], [true, SAFE, 'text/plain; charset=utf-8'], `${what}: the frame shows why`);
   const own = await demo('Files'), attr = k => own.text.match(new RegExp(`data-${k}="([^"]*)"`))?.[1];
-  check(own.status === 200 && attr('home').startsWith(path.join(hub, '.lyn-cache/studio-demos/')) && attr('tmp') === attr('home'), 'a home and a temporary folder of its own', own.text.slice(0, 400));
+  check(own.status === 200 && attr('home').startsWith(path.join(site, '.lyn-cache/studio-demos/')) && attr('tmp') === attr('home'), 'a home and a temporary folder of its own', own.text.slice(0, 400));
   same([attr('key'), attr('wrote'), fs.existsSync(attr('home'))], ['none', 'yes', false], 'nothing of the shell, and nothing left behind');
   const t0 = Date.now(), slow = await demo('Endless');
   same([slow.status, slow.text.split('\n')[0]], [422, 'The demo took too long: it was stopped.'], 'one without an end is stopped');
@@ -285,7 +275,7 @@ try {
   same([big.status, big.text.split('\n')[0]], [422, 'The demo printed more than 4 MB: it was stopped.'], 'one that prints without measure too');
   const two = await Promise.all([demo('Demo'), demo('Demo')]);
   same(two.map(r => r.status), [200, 200], 'the same demo twice at once');
-  check(!fs.readdirSync(path.join(hub, 'ui'), { recursive: true }).some(f => String(f).includes('demo')) && (await get('overview')).json.pagesCount === 1, 'and none of it is a part of the app');
+  check(!fs.readdirSync(path.join(site, 'ui'), { recursive: true }).some(f => String(f).includes('demo')) && (await get('overview')).json.pagesCount === 1, 'and none of it is a part of the app');
 
   /* GitHub: out of reach, refusing, or answering something else */
   const remote = q => get(`ui/remote?repo=a/b&refresh=1${q}`, XS), sha2 = 'd'.repeat(40), TREE = `https://api.github.com/repos/a/b/git/trees/${sha2}?recursive=1`, REG = `https://raw.githubusercontent.com/a/b/${sha2}/registry.json`;
@@ -349,20 +339,29 @@ if (lan) {
   } finally { p.kill('SIGTERM'); await new Promise(r => p.on('close', r)); }
 } else console.log('  this computer is in no network: LEFT OUT');
 
-for (const [what, text] of [['half of it', '{"name": '], ['a list', '[]'], ['text', '"x"'], ['nothing', ''], ['a comma too many', '{"name":"x",}']]) {
+for (const [what, text] of [['half of it', '{"name": '], ['a list', '[]'], ['text', '"x"'], ['nothing', ''], ['a comma too many', '{"name":"x",}'], ['a BOM', '\uFEFF{"name":"x"}']]) {
   const d = app('edge-broken', { 'ui/pages/index.lync': INDEX });
   fs.writeFileSync(path.join(d, 'lyn.json'), text);
   const r = await run(['check', d]);
-  check(/lyn\.json/.test(r.out) || r.code === 0, `lyn.json with ${what}: told, no crash`, `${r.code} ${r.out}`);
+  check(what === 'a BOM' ? r.code === 0 : r.code === 1 && /lyn\.json/.test(r.out), `lyn.json with ${what}: told, no crash`, `${r.code} ${r.out}`);
 }
-const kinds = app('edge-kinds', { 'ui/pages/index.lync': INDEX }, { name: 5, sources: ['ui', 7], pages: 7, components: [], public: {}, cache: null, navigation: [], bootstrap: 1, migrations: false, port: 'x', auth: 'users', admin: { title: 1 }, cc: 'x', somethingElse: { a: 1 }, db: 'old.sqlite' });
+const WRONG = { name: 5, pages: 7, components: [], public: {}, cache: null, navigation: [], migrations: false, port: 'x', auth: 'users', admin: { title: 1 }, cc: 'x' };
+const KINDS = ['name', 'pages', 'components', 'public', 'navigation', 'migrations', 'port', 'auth', 'admin.title', 'cc'];
+const kinds = app('edge-kinds', { 'ui/pages/index.lync': INDEX }, { ...WRONG, somethingElse: { a: 1 }, db: 'old.sqlite' });
 s = await serve(kinds, PORT);
 try {
   const told = s.log.split('\n').filter(l => l.startsWith('[lyn] lyn.json: '));
-  for (const k of ['name', 'sources', 'pages', 'components', 'public', 'navigation', 'bootstrap', 'migrations', 'port', 'auth', 'admin.title', 'cc']) same(told.filter(l => l.includes(`"${k}" has to be `)).length, 1, `lyn.json: a wrong ${k} is named once`);
+  for (const k of KINDS) same(told.filter(l => l.includes(`"${k}" has to be `)).length, 1, `lyn.json: a wrong ${k} is named once`);
   check(!s.log.includes('"cache"') && !s.log.includes('somethingElse') && s.log.includes('"db" is ignored'), 'null is as if it weren\'t there, an unknown key says nothing, and of an old and a new name the new one counts', s.log);
   same([(await ask(s, '/')).status, fs.existsSync(path.join(kinds, 'database/app.sqlite')), fs.existsSync(path.join(kinds, 'old.sqlite'))], [200, true, false], 'the other keys count');
 } finally { await s.stop(); }
+const wrong = await run(['check', kinds]);
+same([wrong.code, KINDS.filter(k => wrong.out.split(`"${k}" has to be `).length !== 2), wrong.out.includes('[lyn] lyn.json: "name"')], [1, [], false], `lync check takes them for errors, each once: ${wrong.out}`);
+/* An app without its bootstrap would run without its sign-in and access rules */
+for (const [k, v] of [['bootstrap', 1], ['bootstrap', ['app/boot.c']], ['sources', 5], ['sources', ['ui', 7]]]) {
+  const d = app('edge-stops', { 'ui/pages/index.lync': INDEX }, { [k]: v }), [checked, served] = [await run(['check', d]), await run(['serve', d, '--port', String(PORT)], { timeout: 4000 })];
+  same([checked.code, checked.out.split(`"${k}" has to be `).length, served.code !== 0, served.out.includes(`"${k}" has to be `), served.out.includes('Listening on')], [1, 2, true, true, false], `without a "${k}" that can be read (${JSON.stringify(v)}) nothing is served`);
+}
 
 /* lync new */
 const into = path.join(TMP, 'edge-new'), fresh = async setup => { fs.rmSync(into, { recursive: true, force: true }); setup?.(); return run(['new', into]); };

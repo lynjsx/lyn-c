@@ -20,8 +20,7 @@ LynApp *lyn_app_load(const char *root_dir, LynVal **errors_out);
 LynApp *lyn_app_broken(const char *root_dir, const LynVal *errors);
 void    lyn_app_free(LynApp *app);
 bool    lyn_app_build(const char *root_dir, LynVal **errors_out);
-/* The .lync files of one folder, of a project, and the project's .c files: absolute paths, sorted, each once */
-void    lyn_source_files(const char *dir, LynVal *out_paths);
+/* The .lync files of a project, and its .c files: absolute paths, sorted, each once */
 void    lyn_project_sources(const LynPaths *p, LynVal *out_paths);
 void    lyn_c_helper_files(const LynPaths *p, LynVal *out_paths);
 /* The component graph of Lyn Studio: { components, contexts, problems } (docs/studio.md) */

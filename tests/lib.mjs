@@ -66,6 +66,22 @@ export async function serve(dir, port, options = {}) {
   throw new Error(`the server of ${dir} doesn't answer:\n${s.log}`);
 }
 
+/** GitHub as a test says it: a program named curl, in front of the real one, gives the answers of tell({ url: [status, text] });
+ *  every other URL is a 404, and status 0 is no answer. env is for the server */
+export function hub(name) {
+  const bin = path.join(TMP, `${name}-bin`), answers = `${bin}.json`;
+  const tell = world => fs.writeFileSync(answers, JSON.stringify(world));
+  fs.mkdirSync(bin, { recursive: true });
+  tell({});
+  fs.writeFileSync(path.join(bin, 'curl'), `#!${process.execPath}
+const url = process.argv[process.argv.length - 1], world = JSON.parse(require('fs').readFileSync(${JSON.stringify(answers)}));
+const [status, text] = world[url] ?? [404, '{"message":"Not Found"}'];
+if (status === 0) process.exit(7);
+process.stdout.write(text + '\\n' + status);
+`, { mode: 0o755 });
+  return { tell, env: { PATH: `${bin}:${process.env.PATH}` } };
+}
+
 /** What is wrong with the scripts of a page, or '' (as node --check says it) */
 export function scripts(html) {
   const all = [...html.matchAll(/<script(?![^>]*(?:src=|application\/json))[^>]*>([^]*?)<\/script>/g)].map(m => m[1]);

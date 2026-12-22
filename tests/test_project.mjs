@@ -100,10 +100,10 @@ same([(await ask(s, '/only')).status, (await ask(s, '/')).status, (await ask(s, 
 same((await ask(s, '/_lyn/studio/api/overview')).json.navigation, 'mpa', 'navigation: "ssr" is another name for "mpa"');
 await s.stop();
 const strange = await run(['check', app('project-navigation', { 'ui/pages/index.lync': `${H}LynNode Index(void) { return <p>x</p>; }\n` }, { navigation: 'sap' })]);
-check(/"navigation" is "spa" or "mpa", not "sap"/.test(strange.out), 'navigation: a misspelled one is named', strange.out);
+check(strange.code === 1 && /lyn\.json:1: "navigation" has to be "spa" or "mpa"/.test(strange.out), 'navigation: a misspelled one is named', strange.out);
 
 const wrong = app('project-wrong-types', { 'ui/pages/index.lync': `${H}LynNode Index(void) { return <p>still here</p>; }\n` },
-  { name: 5, sources: 3, pages: 7, components: [], public: {}, cache: null, navigation: [], bootstrap: 1, migrations: false, port: 'x', auth: 'users', admin: [1], cc: 'x' });
+  { name: 5, pages: 7, components: [], public: {}, cache: null, navigation: [], migrations: false, port: 'x', auth: 'users', admin: [1], cc: 'x' });
 s = await serve(wrong, PORT);
 check((await ask(s, '/')).text.includes('still here') && there(wrong, 'database/app.sqlite') && (await ask(s, '/_lyn/admin')).status === 200, 'keys with a value of the wrong kind: the default, and the other keys count');
 await s.stop();

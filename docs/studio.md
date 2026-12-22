@@ -18,8 +18,10 @@
 A browser on this computer that asks for `localhost`, a name that ends in `.localhost`, or an IP address. Other names are
 allowed in `.env`: `LYN_STUDIO_HOSTS=shop.test`. It is off in production, for requests from another site, and for those that a
 proxy or a tunnel passes on: a header such as `X-Forwarded-For`, `Forwarded`, `Via` or `CF-Connecting-IP` is enough, whatever it
-says. A tunnel that passes on the bare connection (`ssh -R`, `ngrok tcp`) looks like a browser on this computer: don't point one at
-the development server.
+says. A tunnel that passes on the bare connection (`ssh -R`, `ngrok tcp`) looks like a browser on this computer, and so does a web
+server in front that adds no such header and asks for `127.0.0.1` itself, as nginx does unless told otherwise. Don't point a tunnel
+at the development server; a web server in front keeps the name (`proxy_set_header Host $host`, `ProxyPreserveHost On`) and adds
+`X-Forwarded-For`.
 
 What changes something also needs the header `X-Lyn-Studio: 1`, which only Studio's own page can send.
 

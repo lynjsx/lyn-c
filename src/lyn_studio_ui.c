@@ -767,11 +767,6 @@ static void api_crud(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
  * The Online Explorer: components in a GitHub repository (registry.json, or the folders of its tree)
  * ========================================================================= */
 
-static int curl_fetch(const char *url, LynBuf *out);
-static LynFetcher g_fetch = curl_fetch;
-
-void lyn_remote_set_fetcher(LynFetcher f) { g_fetch = f ? f : curl_fetch; }
-
 /* GET url with curl (https only, no redirects: a file and its commit come from GitHub itself or not at all); the
  * HTTP status, 0 when there was no answer */
 static int curl_fetch(const char *url, LynBuf *out) {
@@ -821,7 +816,7 @@ static int fetch(const char *url, LynBuf *out) {
     int code = 0;
     for (int attempt = 1; attempt <= 3; attempt++) {
         lynbuf_clear(out);
-        code = g_fetch(url, out);
+        code = curl_fetch(url, out);
         if (code != 0 && code != 502 && code != 503 && code != 504) break;
         if (attempt < 3) { struct timespec t = {0, 150000000L * attempt}; nanosleep(&t, NULL); }
     }
