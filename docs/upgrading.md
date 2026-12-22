@@ -29,6 +29,8 @@ rm -r data                            # the rest is mail.log and the cache
 - Add `storage/` and `database/*.sqlite*` to `.gitignore`.
 - **On a server** the database and `storage/` aren't in git: move them there too, before the new version starts. With the new path
   in `lyn.json` and no file, SQLite starts with an empty database.
+- `lync check` now fails for a key in `lyn.json` that holds the wrong kind of value, and the server names it. A `sources` or
+  `bootstrap` that can't be read stops the server.
 - **Redis:** the cache's keys now begin with `lyn:cache:`. What was kept under the old names is worked out again.
 
 The **Admin Console** and **Studio** are new:
