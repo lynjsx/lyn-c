@@ -98,9 +98,8 @@ static const char *refused(LynApp *app, LynReqCtx *rc, int *status) {
                    "you allow, so that a page on another site can't reach it through DNS rebinding. To open Studio at this "
                    "name, add LYN_STUDIO_HOSTS=<name> to .env";
     }
-    const char *site = lyn_http_header(hdrs, "Sec-Fetch-Site");
-    if (site && lyn_strcasecmp(site, "cross-site") == 0) return "Lyn dev tools do not answer requests from other sites. Open the URL directly.";
-    if (lyn_origin_mismatch(rc->req)) return "Cross-origin requests to Lyn Studio are not allowed";
+    /* (stricter than the contract: neither from another port of this computer, nor with Origin: null) */
+    if (lyn_http_is_cross_site(rc->req)) return "Lyn dev tools do not answer requests from other sites. Open the URL directly.";
     /* Who: this computer only, not through a proxy */
     if (!lyn_peer_is_loopback(rc->req)) return "Lyn Studio is restricted to localhost";
     return NULL;

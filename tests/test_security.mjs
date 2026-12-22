@@ -42,8 +42,10 @@ ${[
     fn('openOne', '// @Public\n'), fn('limited', '// @Public\n// @RateLimit(3, 60)\n'), fn('forStaff', '// @Auth("staff")\n'),
     fn('forPermission', '// @Permission("reports.see")\n'), fn('forAdmin', '// @Auth("admin")\n'),
     fn('notCalled', '// @Public\n'), fn('hiddenInText', '// @Public\n'), fn('noAnnotation', ''),
-    fn('adminList', '// @Admin(title="People <b>", type="table", group="Staff")\n'), fn('aTask', '// @Scheduled("0 0 1 1 *")\n'),
+    fn('adminList', '// @Admin(title="People <b>", type="table", group="Staff")\n'), fn('adminOnly', '// @Auth("admin")\n// @Admin(title="Only", type="table", group="Staff")\n'), fn('aTask', '// @Scheduled("0 0 1 1 *")\n'),
   ].join('')}
+// @Endpoint("GET", "/api/notes.csv")
+void apiNotes(void) { Page_csv("notes.csv", db_query("SELECT * FROM notes ORDER BY id", NULL)); }
 // @Job("a_job")
 LynVal *aJob(LynReqCtx *rc, const LynVal *payload, int64_t id, const char *lease) { (void)rc; (void)payload; (void)id; (void)lease; return lyn_null(); }
 // @Public
@@ -198,9 +200,11 @@ try {
 
   // ---- the console and Studio, while developing ----
   const admin = (url, headers = {}, more = {}) => ask(s, url, { headers, ...more });
-  same((await admin('/_lyn/admin')).status, 200, 'in development the console is open to this computer');
+  const closed = await admin('/_lyn/admin', JSON_ADMIN);
+  check(closed.status === 200 && /type="password"/.test(closed.text) && !/api\/invoke/.test(closed.text), 'an app with accounts asks who is there, also in development', closed.text.slice(0, 200));
+  for (const a of ['schema', 'docs', 'rbac', 'rbac/inspect?userId=1']) same((await admin(`/_lyn/admin/api/${a}`, JSON_ADMIN)).status, 401, `/_lyn/admin/api/${a} without an account`);
   const strangers = [['a foreign Host', { Host: 'evil.example' }], ['a Host that only begins right', { Host: '127.0.0.1.evil.example' }], ...CROSS, ['through a proxy', { 'X-Forwarded-For': '127.0.0.1' }]];
-  for (const url of ['/_lyn/admin', '/_lyn/admin/api/export.csv?table=users', '/_lyn/admin/api/schema', '/_lyn/admin/api/rbac', '/_lyn/admin/api/rbac/inspect?userId=1', '/_lyn/studio', '/_lyn/studio/api/db?table=users', '/_lyn/studio/api/db/rows?table=users', '/_lyn/studio/api/profiler', '/_lyn/studio/api/impersonation', '/_lyn/studio/api/overview', '/_lyn/studio/api/graph', '/_lyn/hmr'])
+  for (const url of ['/_lyn/admin', '/_lyn/admin/login', '/_lyn/admin/api/schema', '/_lyn/admin/api/rbac', '/_lyn/admin/api/rbac/inspect?userId=1', '/_lyn/studio', '/_lyn/studio/api/db?table=users', '/_lyn/studio/api/db/rows?table=users', '/_lyn/studio/api/profiler', '/_lyn/studio/api/impersonation', '/_lyn/studio/api/overview', '/_lyn/studio/api/graph', '/_lyn/hmr'])
     for (const [what, h] of strangers) same((await admin(url, h)).status, 403, `${url} with ${what}`);
   for (const [what, h] of strangers) {
     const r = await post(s, '/_lyn/admin/api/dev-login', { id: '1' }, { ...JSON_ADMIN, ...h });
@@ -208,27 +212,27 @@ try {
   }
   same((await post(s, '/_lyn/admin/api/dev-login', {}, { 'Content-Type': 'application/json' })).status, 403, 'dev-login needs its header');
   const own = await post(s, '/_lyn/admin/api/dev-login', {}, JSON_ADMIN);
-  same([own.status, (await rpc(s, 'forAdmin', [], own.cookie)).status], [409, 401], 'an app with accounts has no made-up administrator');
+  same([own.status, (await rpc(s, 'forAdmin', [], own.cookie)).status], [422, 401], 'an app with accounts has no made-up administrator');
   const picked = await post(s, '/_lyn/admin/api/dev-login', { id: '1' }, JSON_ADMIN);
   same([picked.status, (await rpc(s, 'forAdmin', [], picked.cookie)).status], [200, 200], 'one of its administrators can be picked');
   for (const id of ['3', '5', '6', '77']) same((await post(s, '/_lyn/admin/api/dev-login', { id }, JSON_ADMIN)).status, 403, `account ${id} is no administrator`);
-  for (const url of ['/_lyn/admin/api/export.csv?table=users', '/_lyn/studio/api/db?table=users', '/_lyn/studio/api/db/rows?table=users', '/_lyn/admin/api/rbac']) {
-    const r = await admin(url);
-    check(r.status === 200 && r.text.includes('Ann') && !/HASH-|TOKEN-|password|scrypt|pbkdf/.test(r.text.replace(/"columns":\[.*?\]/, '')), `${url} without password and token columns`, r.text.slice(0, 300));
+  const boss = { ...JSON_ADMIN, Cookie: picked.cookie };
+  for (const [url, h] of [['/_lyn/studio/api/db/tables', {}], ['/_lyn/studio/api/db/rows?table=users', {}], ['/_lyn/studio/api/impersonation', {}], ['/_lyn/admin/api/rbac', boss], ['/_lyn/admin/api/rbac/inspect?userId=1', boss], ['/_lyn/admin/api/schema', boss]]) {
+    const r = await admin(url, h);
+    check(r.status === 200 && !/HASH-|TOKEN-|scrypt|pbkdf/.test(r.text) && (/tables$/.test(url) || r.text.includes('Ann')), `${url} without what is in password and token columns`, r.text.slice(0, 300));
   }
-  for (const t of ['lyn_sessions', 'users"--', '', 'a'.repeat(100)]) same((await admin(`/_lyn/admin/api/export.csv?table=${encodeURIComponent(t)}`)).status, 400, `no export of ${t.slice(0, 20) || 'nothing'}`);
-  const csv = (await admin('/_lyn/admin/api/export.csv?table=notes')).text;
+  same((await admin('/_lyn/admin/api/export.csv?table=users', boss)).status, 404, 'the console exports only what an item shows');
+  const csv = (await admin('/api/notes.csv')).text;
   for (const cell of ["'=HYPERLINK(1)", "'+cmd", "'-cmd", "'@SUM(1)", 'semi; colon']) check(csv.includes(cell), `CSV cell ${cell}`, csv);
   check(csv.includes('"a ""quoted"" one"'), 'quotes in CSV', csv);
-  const call = (url, body, headers = JSON_ADMIN) => post(s, url, body, headers);
-  for (const url of ['/_lyn/admin/api/call', '/_lyn/admin/api/invoke']) {
-    same([(await call(url, { fn: 'adminList', args: [] })).json?.result, (await call(url, { fn: 'adminList', args: [] }, { 'Content-Type': 'application/json' })).status], ['ran adminList', 403], `${url} needs the header`);
-    for (const f of ['openOne', 'noAnnotation', 'apiOpen', 'nothing']) same((await call(url, { fn: f, args: [] })).status, 404, `${url} only reaches what @Admin shows: ${f}`);
-  }
+  const call = (body, headers = boss) => post(s, '/_lyn/admin/api/invoke', body, headers);
+  same([(await call({ id: 'admin_rpc:adminList', args: {} })).json?.result, (await call({ id: 'admin_rpc:adminList', args: {} }, { 'Content-Type': 'application/json', Cookie: picked.cookie })).status, (await call({ id: 'admin_rpc:adminList', args: {} }, JSON_ADMIN)).status], ['ran adminList', 403, 401], 'invoke needs the header and an administrator');
+  for (const f of ['openOne', 'noAnnotation', 'apiOpen', 'nothing']) for (const kind of ['', 'rpc:', 'admin_rpc:', 'endpoint:', 'registered:']) same((await call({ id: kind + f, args: {} })).status, 404, `invoke only reaches what the console shows: ${kind}${f}`);
+  same([(await call({ fn: 'adminList', args: [] })).status, (await post(s, '/_lyn/admin/api/call', { fn: 'adminList', args: [] }, boss)).status], [400, 404], 'and nothing by the name of a function');
 
   // ---- roles and groups ----
-  const roles = (body, method = 'POST') => ask(s, '/_lyn/admin/api/rbac/roles', { method, headers: JSON_ADMIN, body: JSON.stringify(body) });
-  const groups = (body, method = 'POST') => ask(s, '/_lyn/admin/api/rbac/groups', { method, headers: JSON_ADMIN, body: JSON.stringify(body) });
+  const roles = (body, method = 'POST') => ask(s, '/_lyn/admin/api/rbac/roles', { method, headers: boss, body: JSON.stringify(body) });
+  const groups = (body, method = 'POST') => ask(s, '/_lyn/admin/api/rbac/groups', { method, headers: boss, body: JSON.stringify(body) });
   const reader = (await roles({ name: 'Reader', permissions: ['reports.see'] })).json.role;
   const rob2 = await as(s, 4);
   const sees = async () => (await rpc(s, 'forPermission', [], rob2)).status;
@@ -240,8 +244,11 @@ try {
   await groups({ id: g.id, name: 'Night', roleIds: [reader.id], memberIds: ['4'] });
   await groups({ id: g.id }, 'DELETE');
   same(await sees(), 403, 'nor when the group is gone');
-  same((await roles({ id: reader.id, name: 'Staff' })).status, 409, 'two roles do not get one name');
-  for (const url of ['roles', 'groups', 'permissions', 'mutate']) same((await ask(s, `/_lyn/admin/api/rbac/${url}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"name":"x"}' })).status, 403, `rbac/${url} needs the header`);
+  same((await roles({ id: reader.id, name: 'Staff', slug: 'staff' })).status, 422, 'two roles do not get one name');
+  for (const url of ['roles', 'groups', 'permissions']) {
+    const at = headers => ask(s, `/_lyn/admin/api/rbac/${url}`, { method: 'POST', headers, body: '{"name":"x","key":"x"}' });
+    same([(await at({ 'Content-Type': 'application/json', Cookie: picked.cookie })).status, (await at(JSON_ADMIN)).status, (await at({ ...JSON_ADMIN, Cookie: rob2 })).status], [403, 401, 403], `rbac/${url} needs the header and an administrator`);
+  }
 
   // ---- Studio ----
   const studio = (act, body, cookie) => post(s, `/_lyn/studio/api/${act}`, body, { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) });
@@ -261,7 +268,7 @@ try {
     const r = await post(s, '/_lyn/studio/api/env/reveal', { key: 'LONG_API_KEY' }, { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json', ...h });
     check(r.status === 403 && !r.text.includes('0123456789'), `env/reveal with ${what}`, `${r.status} ${r.text}`);
   }
-  for (const file of ['.env', 'bootstrap.c', '../secret.lync', '/etc/passwd', 'lyn.json']) same((await studio('ui/export', { file })).status, 400, `no export of ${file}`);
+  for (const file of ['.env', 'bootstrap.c', '../secret.lync', '/etc/passwd', 'lyn.json']) same((await studio('ui/export', { file })).status, 404, `no export of ${file}`);
   for (const q of ['DELETE FROM notes', 'SELECT 1; DELETE FROM notes', 'WITH a AS (SELECT 1) DELETE FROM notes', 'SELECT * FROM lyn_sessions', 'SELECT * FROM LYN_SESSIONS', "ATTACH 'x' AS y", 'PRAGMA journal_mode=DELETE'])
     same((await studio('db/query', { sql: q })).status, 403, `not run: ${q}`);
   check((await sql('SELECT COUNT(*) FROM notes')).out.trim() === '7', 'the notes are still there');
@@ -289,20 +296,20 @@ check(weak.code !== 0 && /APP_KEY/.test(weak.out), 'nor with a short one', weak.
 const KEY = { ...PROD, APP_KEY: 'k'.repeat(48) };
 s = await serve(dir, PORT, { env: { ...KEY, LYN_ADMIN_TOKEN: TOKEN } });
 try {
-  for (const url of ['/_lyn/admin', '/_lyn/admin/api/schema', '/_lyn/admin/api/export.csv?table=users', '/_lyn/admin/api/rbac', '/_lyn/studio', '/_lyn/studio/api/db?table=users', '/_lyn/studio/api/graph', '/_lyn/hmr']) same((await ask(s, url)).status, 403, `${url} in production`);
+  for (const [url, want] of [['/_lyn/admin/api/schema', 401], ['/_lyn/admin/api/docs', 401], ['/_lyn/admin/api/rbac', 401], ['/_lyn/studio', 404], ['/_lyn/studio/api/db/rows?table=users', 404], ['/_lyn/studio/api/graph', 404], ['/_lyn/hmr', 403]]) same((await ask(s, url, { headers: JSON_ADMIN })).status, want, `${url} in production`);
   for (const id of [undefined, '1']) { const r = await post(s, '/_lyn/admin/api/dev-login', { id }, JSON_ADMIN); same([r.status, r.cookie], [403, ''], 'dev-login in production'); }
-  same((await ask(s, '/_lyn/admin', { headers: { 'X-Lyn-Admin-Token': TOKEN } })).status, 200, 'the token opens the console');
-  for (const t of ['', TOKEN.slice(0, -1), TOKEN + 'x', TOKEN.toUpperCase()]) same((await ask(s, '/_lyn/admin', { headers: { 'X-Lyn-Admin-Token': t } })).status, 403, 'another token does not');
-  for (const [id, want] of [[1, 200], [3, 403], [4, 403], [5, 403], [6, 403]]) same((await ask(s, '/_lyn/admin/api/schema', { headers: { Cookie: await as(s, id) } })).status, want, `in production the console is for administrators: account ${id}`);
+  same((await ask(s, '/_lyn/admin/api/schema', { headers: { ...JSON_ADMIN, 'X-Lyn-Admin-Token': TOKEN } })).status, 200, 'the token opens the console');
+  for (const t of ['', TOKEN.slice(0, -1), TOKEN + 'x', TOKEN.toUpperCase()]) same((await ask(s, '/_lyn/admin/api/schema', { headers: { ...JSON_ADMIN, 'X-Lyn-Admin-Token': t } })).status, 401, 'another token does not');
+  for (const [id, want] of [[1, 200], [3, 403], [4, 403], [5, 403], [6, 403]]) same((await ask(s, '/_lyn/admin/api/schema', { headers: { ...JSON_ADMIN, Cookie: await as(s, id) } })).status, want, `in production the console is for administrators: account ${id}`);
 
   // the console's own sign-in page
   const enter = (email, password) => post(s, '/_lyn/admin/api/login', { email, password }, JSON_ADMIN);
-  const open = async cookie => (await ask(s, '/_lyn/admin/api/schema', { headers: { Cookie: cookie } })).status;
+  const open = async cookie => (await ask(s, '/_lyn/admin/api/schema', { headers: { ...JSON_ADMIN, Cookie: cookie } })).status;
   const guestPage = await ask(s, '/_lyn/admin'), memberPage = await ask(s, '/_lyn/admin', { headers: { Cookie: await as(s, 3) } });
-  check(guestPage.status === 403 && /type="password"/.test(guestPage.text) && !/data-fn|data-view/.test(guestPage.text), 'a guest gets the sign-in page at the address of the console', guestPage.text.slice(0, 300));
+  check(guestPage.status === 200 && /type="password"/.test(guestPage.text) && !/api\/invoke/.test(guestPage.text), 'a guest gets the sign-in page at the address of the console', guestPage.text.slice(0, 300));
   check(memberPage.status === 403 && /Access Denied/.test(memberPage.text), 'a member is told why not', memberPage.text.slice(0, 300));
   const loginPage = await ask(s, '/_lyn/admin/login');
-  check(loginPage.status === 200 && !/Ann|data-dev-id="/.test(loginPage.text), 'the sign-in page names no account');
+  check(loginPage.status === 200 && !/Ann|ann@/.test(loginPage.text), 'the sign-in page names no account');
   const a = await enter('ann@x.y', 'right-password');
   same([a.status, await open(a.cookie)], [200, 200], 'an administrator signs in there');
   check(!/password|scrypt|pbkdf|TOKEN-/.test(a.text), 'the answer holds no password', a.text);
@@ -323,13 +330,13 @@ try {
 let envAdmin;
 s = await serve(dir, PORT, { env: { ...KEY, LYN_ADMIN_TOKEN: 'short', LYN_ADMIN_PASSWORD: 'the-operator-password' } });
 try {
-  same((await ask(s, '/_lyn/admin', { headers: { 'X-Lyn-Admin-Token': 'short' } })).status, 403, 'a short token never opens it');
+  same((await ask(s, '/_lyn/admin/api/schema', { headers: { ...JSON_ADMIN, 'X-Lyn-Admin-Token': 'short' } })).status, 401, 'a short token never opens it');
   same((await post(s, '/_lyn/admin/api/login', { email: 'admin', password: 'not-it' }, JSON_ADMIN)).status, 401, 'LYN_ADMIN_PASSWORD: a wrong one');
   envAdmin = await post(s, '/_lyn/admin/api/login', { email: 'admin', password: 'the-operator-password' }, JSON_ADMIN);
-  same([envAdmin.status, (await ask(s, '/_lyn/admin/api/schema', { headers: { Cookie: envAdmin.cookie } })).status, (await rpc(s, 'forAdmin', [], envAdmin.cookie)).status], [200, 200, 401], 'the right one opens the console, and no account of the app');
+  same([envAdmin.status, (await ask(s, '/_lyn/admin/api/schema', { headers: { ...JSON_ADMIN, Cookie: envAdmin.cookie } })).status, (await rpc(s, 'forAdmin', [], envAdmin.cookie)).status], [200, 200, 401], 'the right one opens the console, and no account of the app');
 } finally { await s.stop(); }
 s = await serve(dir, PORT, { env: { ...KEY, LYN_ADMIN_PASSWORD: 'a-new-operator-password' } });
-try { same((await ask(s, '/_lyn/admin/api/schema', { headers: { Cookie: envAdmin.cookie } })).status, 403, 'another LYN_ADMIN_PASSWORD ends the sessions made with the old one'); } finally { await s.stop(); }
+try { same((await ask(s, '/_lyn/admin/api/schema', { headers: { ...JSON_ADMIN, Cookie: envAdmin.cookie } })).status, 401, 'another LYN_ADMIN_PASSWORD ends the sessions made with the old one'); } finally { await s.stop(); }
 
 // ---- files that may not be served ----
 fs.mkdirSync(path.join(dir, 'public'), { recursive: true });

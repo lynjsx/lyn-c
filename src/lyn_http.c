@@ -846,6 +846,21 @@ static bool profiled(const LynApp *app, const char *path) {
 
 /* What Studio shows of a request: made while its context is still there. The status, the time and the answer come later.
  * q_start: how many statements had run before it. Under lyn_rt_lock, like everything that queries. */
+/* Does the statement name a column or table whose values stay out of the profiler? */
+static bool sql_is_secret(const char *sql) {
+    for (const char *p = sql; *p;) {
+        size_t n = 0;
+        while (isalnum((unsigned char)p[n]) || p[n] == '_') n++;
+        if (n) {
+            char word[96];
+            snprintf(word, sizeof(word), "%.*s", (int)(n < 95 ? n : 95), p);
+            if (lyn_db_is_secret_column(word) || lyn_strcasecmp(word, "lyn_sessions") == 0) return true;
+        }
+        p += n ? n : 1;
+    }
+    return false;
+}
+
 static LynVal *profile_entry(LynApp *app, LynReqCtx *rc, size_t q_start) {
     static unsigned seq;
     const LynVal *req = rc->req;
@@ -935,7 +950,7 @@ static LynVal *profile_entry(LynApp *app, LynReqCtx *rc, size_t q_start) {
             LynVal *o = lyn_obj(), *b = lyn_clone(lyn_obj_get(q, "bindings"));
             const char *sql = lyn_obj_get_str(q, "sql", "");
             /* which value goes where isn't known: a statement about a secret shows none */
-            if (lyn_db_is_secret_column(sql)) for (size_t k = 0; k < lyn_arr_len(b); k++) { lyn_free(b->u.a.items[k]); b->u.a.items[k] = lyn_str("[REDACTED]"); }
+            if (sql_is_secret(sql)) for (size_t k = 0; k < lyn_arr_len(b); k++) { lyn_free(b->u.a.items[k]); b->u.a.items[k] = lyn_str("[REDACTED]"); }
             double ms = lyn_obj_get_double(q, "ms", 0.0);
             sql_ms += ms;
             lyn_obj_set_str(o, "sql", sql);

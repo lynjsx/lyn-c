@@ -1115,9 +1115,8 @@ static void route(LynApp *app, LynReqCtx *rc, LynAdminWho *w, LynHttpResponse *r
     if (!host_ok(app, rc, w->guarded, resp)) return;
     w->dev = !prod && lyn_peer_is_loopback(rc->req);
     if (!w->guarded) {
-        const char *site = lyn_http_header(lyn_obj_get(rc->req, "headers"), "Sec-Fetch-Site");
         if (!w->dev) { lyn_admin_fail(resp, 403, "Lyn Admin is restricted to localhost while developing, until LYN_ADMIN_PASSWORD is set"); return; }
-        if ((site && lyn_strcasecmp(site, "cross-site") == 0) || lyn_origin_mismatch(rc->req)) {
+        if (lyn_http_is_cross_site(rc->req)) {
             lyn_admin_fail(resp, 403, "Lyn dev tools do not answer requests from other sites. Open the URL directly.");
             return;
         }

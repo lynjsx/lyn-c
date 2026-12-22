@@ -116,7 +116,7 @@ for (const [what, headers] of Object.entries({
   same((await ask(s, '/_lyn/studio', { headers })).status, 403, `${what} doesn't get the page`);
 }
 same((await get('overview', { Host: 'localhost:81', Origin: 'http://localhost:81' })).status, 200, 'the same Origin may');
-same((await get('overview', { Origin: 'null' })).status, 200, 'Origin: null counts as none');
+for (const [what, headers] of [['Origin: null', { Origin: 'null' }], ['a page on another port of this computer', { 'Sec-Fetch-Site': 'same-site' }]]) same((await get('overview', headers)).status, 403, `${what} may not`);
 
 const MUTATIONS = ['impersonation/start', 'impersonation/stop', 'env/reveal', 'db/query', 'migrations/run', 'migrations/rollback', 'queue/work', 'queue/retry', 'queue/forget',
   'cache/forget', 'cache/flush', 'profiler/clear', 'ui/remote/install', 'ui/add', 'ui/crud', 'ui/export', 'ui/install'];

@@ -28,7 +28,7 @@ static void print_help(void) {
         "  lync ui:add <Name> [dir]                copies one into the components folder\n"
         "  lync service:keygen                     keys for calls between services\n"
         "  lync split:plan [dir]                   the functions with @Service\n"
-        "  lync clear [dir]                        deletes .lyn-cache\n"
+        "  lync clear [dir]                        deletes the cache folder (.lyn-cache)\n"
         "  lync lsp                                the language server, for editors\n"
         "  lync version\n", LYN_C_VERSION);
 }
@@ -209,7 +209,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (strcmp(cmd, "clear") == 0) {
-        if (!lyn_app_clear(folder(argc, argv))) { fprintf(stderr, "%s/.lyn-cache can't be deleted\n", folder(argc, argv)); return 1; }
+        if (!lyn_app_clear(folder(argc, argv))) { fprintf(stderr, "The cache folder of %s can't be deleted\n", folder(argc, argv)); return 1; }
         return 0;
     }
     fprintf(stderr, "Unknown command %s. See: lync help\n", cmd);
