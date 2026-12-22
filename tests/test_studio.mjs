@@ -201,7 +201,7 @@ shape(tables, { connected: 'boolean', driver: 'string', tables: [{ name: 'string
 same(tables.tables.find(t => t.name === 'teas')?.rows, 2, 'how many rows');
 const rows = (await get('db/rows?table=users&perPage=1&page=2')).json;
 shape(rows, { items: ['object'], total: 'number', page: 'number', perPage: 'number', lastPage: 'number', columns: ['object'] }, 'db/rows');
-same([rows.items.length, rows.items[0].name, rows.total, rows.page, rows.perPage, rows.lastPage, 'password_hash' in rows.items[0]], [1, 'Ben', 2, 2, 1, 2, false], 'the second page, without the password');
+same([rows.items.length, rows.items[0].name, rows.total, rows.page, rows.perPage, rows.lastPage, rows.items[0].password_hash], [1, 'Ben', 2, 2, 1, 2, '[hidden]'], 'the second page, without the password');
 same((await get('db/rows?table=teas&perPage=5000')).json.perPage, 100, 'at most 100 a page');
 same([(await get('db/rows?table=nope')).status, (await get('db/rows?table=lyn_sessions')).status, (await get(`db/rows?table=${encodeURIComponent('teas" --')}`)).status], [404, 403, 404], 'no other table, and nobody\'s session');
 const sel = (await post('db/query', { sql: 'SELECT sku, price FROM teas ORDER BY sku' })).json;

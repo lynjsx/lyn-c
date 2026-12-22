@@ -153,12 +153,16 @@ An app without accounts, or a second way in, has one name and password in `.env`
 | `LYN_ADMIN_PASSWORD` | or the password itself |
 | `LYN_ADMIN_EMAIL`, `LYN_ADMIN_USER` | the name; else `admin` |
 | `LYN_ADMIN_TOKEN` | for scripts: requests with it in the header `X-Lyn-Admin-Token` count as an administrator's; 32 characters or more |
-| `LYN_ADMIN_HOSTS` | names the console answers to; without it, every name |
+| `LYN_ADMIN_HOSTS` | names the console answers to, `office.example.com`; without it, every name on a live site, and while developing only `localhost`, `*.localhost` and IP addresses |
 
 While a password is set there, the sign-in page takes only that one.
 
-**In development, an app that has neither accounts nor a password in `.env` is open to a browser on this computer.** Every
-other app asks, also in development.
+**In development, an app that has neither accounts nor a password in `.env` is open to a browser on this computer**, at
+`localhost`, `127.0.0.1` or `[::1]`. Every other app asks, also in development.
+
+While no password is set in `.env`, the sign-in page at `localhost` lists the administrators' accounts, and one click signs in.
+That is for the developer only: not at another name, also not one of `LYN_ADMIN_HOSTS`, and not through a proxy or a tunnel (which
+[Studio](studio.md#who-can-open-it) refuses, too). Such a session ends when it comes from elsewhere, and when a password is set.
 
 Being in the console isn't enough to run something: `@Auth`, `@Permission`, `@RateLimit` and `ability` of each function count here
 too, for administrators as for everybody, and what somebody may not run they don't see. Give the role what it needs:

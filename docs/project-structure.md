@@ -49,7 +49,8 @@ source folder belongs to the project. C that isn't UI is in `app/`: every `.c` f
 }
 ```
 
-Every key may be left out; the default is used then. `lync new` writes them all so they are easy to find and change. Paths are
+Every key may be left out; the default is used then. The same goes for one with a value of the wrong kind, such as `"pages": 7`: the
+server says which one it is, and the others count. `lync new` writes them all so they are easy to find and change. Paths are
 relative to the folder `lyn.json` is in (absolute paths work too).
 
 | Key | Meaning | Default |

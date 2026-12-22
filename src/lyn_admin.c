@@ -27,10 +27,7 @@ static void sec_headers(LynHttpResponse *resp) {
     lyn_obj_set_str(resp->headers, "Referrer-Policy", "no-referrer");
 }
 
-void lyn_admin_reply(LynHttpResponse *resp, int status, LynVal *v) {
-    lyn_http_resp_set_json(resp, status, v);
-    lyn_free(v);
-}
+void lyn_admin_reply(LynHttpResponse *resp, int status, LynVal *v) { lyn_dev_reply(resp, status, v); }
 
 void lyn_admin_fail(LynHttpResponse *resp, int status, const char *msg) {
     LynVal *e = lyn_obj();
@@ -253,15 +250,19 @@ static bool admin_call(LynReqCtx *rc, LynHttpResponse *resp) {
         return false;
     }
     if (lyn_origin_mismatch(rc->req)) { lyn_admin_fail(resp, 403, "Cross-origin requests to Lyn Admin are not allowed"); return false; }
+    if (!lyn_body_is_object(rc->req)) { lyn_admin_fail(resp, 400, "Send a JSON object"); return false; }
     return true;
 }
 
-static bool host_ok(LynApp *app, LynReqCtx *rc, bool guarded, LynHttpResponse *resp) {
+/* In production the names in LYN_ADMIN_HOSTS, when there are any. In development always: a password doesn't change that
+ * another site's DNS can point its name at this computer. Who sends LYN_ADMIN_TOKEN is no browser. */
+static bool host_ok(LynApp *app, LynReqCtx *rc, bool token, LynHttpResponse *resp) {
     const char *host = lyn_http_header(lyn_obj_get(rc->req, "headers"), "Host");
-    if (!host || !*host || (guarded && !env_text(app, "LYN_ADMIN_HOSTS"))) return true;
+    bool open = token || lyn_env_is_prod(&app->env);
+    if (!host || !*host || (open && !env_text(app, "LYN_ADMIN_HOSTS"))) return true;
     char name[256], msg[420];
     lyn_host_name(host, name, sizeof(name));
-    if (lyn_host_in_env_list(app, "LYN_ADMIN_HOSTS", name) || (!guarded && lyn_host_is_local_name(name))) return true;
+    if (lyn_host_in_env_list(app, "LYN_ADMIN_HOSTS", name) || (!open && lyn_host_is_local_name(name))) return true;
     snprintf(msg, sizeof(msg), "Lyn Admin does not answer to Host '%.120s'. Add LYN_ADMIN_HOSTS=%.120s to .env.", name, name);
     lyn_admin_fail(resp, 403, msg);
     return false;
@@ -364,13 +365,11 @@ static void api_login(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     snprintf(bucket, sizeof(bucket), "admin-login|%s", ip);
     if (!lyn_rl_allow(&app->rl, bucket, 10, 60, &retry)) { too_many(resp, retry); return; }
 
-    const LynVal *body = lyn_obj_get(rc->req, "body"), *who = lyn_obj_get(body, "email");
-    if (!who || who->type == LYN_NULL) who = lyn_obj_get(body, "username");
-    char *identity = NULL;
-    if (who && (who->type == LYN_STR || who->type == LYN_INT)) { char *raw = lyn_to_cstr_alloc(who); identity = lyn_trim_alloc(raw); free(raw); }
-    else identity = lyn_strdup("");
+    const LynVal *body = lyn_body(rc->req), *who = lyn_obj_get(body, "email");
+    char wrong[160] = "";
+    char *identity = lyn_body_text(body, who && who->type != LYN_NULL ? "email" : "username", wrong, sizeof(wrong));
     const char *password = lyn_obj_get_str(body, "password", "");
-    if (!*identity || !*password) { free(identity); lyn_admin_fail(resp, 422, "Email/username and password are required."); return; }
+    if (*wrong || !*identity || !*password) { free(identity); lyn_admin_fail(resp, 422, *wrong ? wrong : "Email/username and password are required."); return; }
 
     /* Per account too: the limit per address alone lets many addresses guess one password between them. An address that
      * has signed in to the account isn't held up by the others, so they can't lock its owner out. */
@@ -452,9 +451,8 @@ static void api_logout(LynReqCtx *rc, LynHttpResponse *resp) {
 static void api_dev_login(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttpResponse *resp) {
     if (!lyn_admin_method(rc, resp, "POST")) return;
     if (!w->quick) { lyn_admin_fail(resp, 403, "Quick admin picker is only available on localhost in development"); return; }
-    const LynVal *v = lyn_obj_get(lyn_obj_get(rc->req, "body"), "id");
-    char *id = v && (v->type == LYN_STR || v->type == LYN_INT) ? lyn_to_cstr_alloc(v) : lyn_strdup("");
-    if (!*id) { free(id); lyn_admin_fail(resp, 422, "Specify an admin account id"); return; }
+    char wrong[160] = "", *id = lyn_body_text(lyn_body(rc->req), "id", wrong, sizeof(wrong));
+    if (!*id) { free(id); lyn_admin_fail(resp, 422, *wrong ? wrong : "Specify an admin account id"); return; }
     LynVal *all = lyn_accounts_list(app, 50), *user = NULL;
     for (size_t i = 0; i < lyn_arr_len(all) && !user; i++) {
         LynVal *a = lyn_arr_get(all, i);
@@ -464,6 +462,7 @@ static void api_dev_login(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynH
             if (lyn_req_login(rc, a)) {
                 lyn_session_del(&rc->session, "_lyn_admin_mark");
                 lyn_session_set(&rc->session, "_lyn_admin_pwm", lyn_str(mark));
+                lyn_session_set(&rc->session, "_lyn_admin_quick", lyn_bool(true)); /* (see lyn_req_init) */
                 user = account_of(a);
             }
         }
@@ -599,8 +598,8 @@ static LynVal *param_of(const char *name, const char *type, const char *source, 
     lyn_obj_set_bool(p, "required", required);
     lyn_obj_set_bool(p, "nullable", false);
     lyn_obj_set(p, "default", has_default ? lyn_clone(v) : required || file ? lyn_null() : zero_of(vt));
-    lyn_obj_set(p, "placeholder", text_or_null(lyn_obj_get_str(field, "placeholder", "")));
-    lyn_obj_set(p, "help", text_or_null(lyn_obj_get_str(field, "help", "")));
+    lyn_obj_set_str(p, "placeholder", lyn_obj_get_str(field, "placeholder", ""));
+    lyn_obj_set_str(p, "help", lyn_obj_get_str(field, "help", ""));
     lyn_obj_set(p, "options", options_of(opts));
     static const char *const LIM[] = {"min", "max", NULL};
     for (int i = 0; LIM[i]; i++) lyn_obj_set(p, LIM[i], (v = lyn_obj_get(field, LIM[i])) ? lyn_clone(v) : lyn_null());
@@ -768,14 +767,14 @@ static void add_item(Items *items, LynApp *app, const char *kind, const char *fn
 
     LynVal *it = lyn_obj(), *go = lyn_obj_get(a, "groupOrder");
     lyn_obj_set_str(it, "id", id);
-    lyn_obj_set_str(it, "kind", kind);
+    lyn_obj_set_str(it, "kind", own >= 0 ? "admin_rpc" : kind); /* the page runs both the same way */
     lyn_obj_set_str(it, "group", lyn_obj_get_str(a, "group", "General"));
     lyn_obj_set_str(it, "groupSlug", slug);
     lyn_obj_set(it, "groupOrder", go ? lyn_clone(go) : lyn_null());
     lyn_obj_set_str(it, "type", type);
     lyn_obj_set_str(it, "title", *own_title ? own_title : title);
     lyn_obj_set_str(it, "description", lyn_obj_get_str(a, "description", lyn_obj_get_str(meta, "doc", "")));
-    lyn_obj_set(it, "icon", text_or_null(lyn_obj_get_str(a, "icon", "")));
+    lyn_obj_set_str(it, "icon", lyn_obj_get_str(a, "icon", ""));
     lyn_obj_set_int(it, "order", lyn_obj_get_int(a, "order", 100));
     lyn_obj_set(it, "ability", ability_of(a, anns));
     lyn_obj_set_str(it, "method", method ? method : "POST");
@@ -879,7 +878,7 @@ static void api_schema(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttp
             g = lyn_obj();
             lyn_obj_set_str(g, "name", lyn_obj_get_str(said, "name", lyn_obj_get_str(x->item, "group", "General")));
             lyn_obj_set_str(g, "slug", slug);
-            lyn_obj_set(g, "icon", text_or_null(lyn_obj_get_str(said, "icon", "")));
+            lyn_obj_set_str(g, "icon", lyn_obj_get_str(said, "icon", ""));
             if (said) lyn_obj_set_int(g, "order", lyn_obj_get_int(said, "order", 100));
             lyn_obj_set_str(g, "description", lyn_obj_get_str(said, "description", ""));
             lyn_obj_set_int(g, "count", 0);
@@ -1003,9 +1002,10 @@ static LynVal *run_endpoint(LynReqCtx *rc, const LynVal *item, const LynVal *met
 
 static void api_invoke(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttpResponse *resp) {
     if (!lyn_admin_method(rc, resp, "POST")) return;
-    const LynVal *body = lyn_obj_get(rc->req, "body");
-    char *id = lyn_trim_alloc(lyn_obj_get_str(body, "id", ""));
-    if (!*id) { free(id); lyn_admin_fail(resp, 400, "Specify an admin item id"); return; }
+    const LynVal *body = lyn_body(rc->req), *given = lyn_obj_get(body, "args");
+    char wrong[160] = "", *id = lyn_body_text(body, "id", wrong, sizeof(wrong));
+    if (!*wrong && given && given->type != LYN_NULL && given->type != LYN_OBJ && !(given->type == LYN_ARR && !lyn_arr_len(given))) snprintf(wrong, sizeof(wrong), "\"args\" has to be an object, a value for each name");
+    if (*wrong || !*id) { free(id); lyn_admin_fail(resp, *wrong ? 422 : 400, *wrong ? wrong : "Specify an admin item id"); return; }
     Items items = discover(app);
     const Item *it = NULL;
     for (size_t i = 0; i < items.n && !it; i++) if (strcmp(lyn_obj_get_str(items.v[i].item, "id", ""), id) == 0) it = &items.v[i];
@@ -1113,8 +1113,8 @@ static void route(LynApp *app, LynReqCtx *rc, LynAdminWho *w, LynHttpResponse *r
     w->guarded = token || prod || env_credentials(app);
 
     /* 1. Host, against DNS rebinding; 2. while developing this computer only, not through a proxy or from another site */
-    if (!host_ok(app, rc, w->guarded, resp)) return;
-    w->dev = !prod && lyn_peer_is_loopback(rc->req);
+    if (!host_ok(app, rc, token, resp)) return;
+    w->dev = !prod && lyn_http_is_this_computer(rc->req);
     if (!w->guarded) {
         if (!w->dev) { lyn_admin_fail(resp, 403, "Lyn Admin is restricted to localhost while developing, until LYN_ADMIN_PASSWORD is set"); return; }
         if (lyn_http_is_cross_site(rc->req)) {
@@ -1122,7 +1122,7 @@ static void route(LynApp *app, LynReqCtx *rc, LynAdminWho *w, LynHttpResponse *r
             return;
         }
     }
-    w->quick = w->dev && !w->guarded;
+    w->quick = !w->guarded && lyn_quick_sign_in(app, rc->req);
 
     /* 3. and 4. signing in needs no session */
     if (strcmp(path, "/login") == 0) {
@@ -1158,6 +1158,11 @@ static void route(LynApp *app, LynReqCtx *rc, LynAdminWho *w, LynHttpResponse *r
         else if (!backend) serve_page(app, rc, w, resp, 403, "admin-forbidden.html", NO_BACKEND);
         else if (member) serve_page(app, rc, w, resp, 403, "admin-forbidden.html", "The account you are signed in with is no administrator's.");
         else serve_page(app, rc, w, resp, 200, "admin-login.html", NULL);
+        return;
+    }
+    /* nothing asks who it is: then only the developer, who asks for this computer by its own name */
+    if (!w->user && !lyn_quick_sign_in(app, rc->req)) {
+        lyn_admin_fail(resp, 403, "This app has no accounts and no LYN_ADMIN_PASSWORD, so Lyn Admin only opens at localhost, 127.0.0.1 or [::1], without a proxy or a tunnel in between");
         return;
     }
     w->unlimited = !w->account || admin_role(lyn_obj_get_str(w->account, "role", "")) || account_can(app, w->account, "*");

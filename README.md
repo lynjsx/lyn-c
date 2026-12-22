@@ -41,7 +41,7 @@ make                              # bin/lync
 ```
 
 `lync check my-app` reports mistakes with file and line. `make test` runs all tests; it needs Node 22 or later, and Chrome for
-the browser tests.
+the browser tests. `make coverage` runs them once more and shows which lines they reach; it needs clang.
 
 ## Demos
 

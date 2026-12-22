@@ -5,6 +5,7 @@
 #include "lyn_crypto.h"
 #include "lyn_runtime.h"
 #include "lyn_runtime_files.h"
+#include "lyn_devtools.h"
 
 #include <ctype.h>
 #include <limits.h>
@@ -98,6 +99,8 @@ void lyn_req_init(LynReqCtx *rc, LynApp *app, LynVal *req_obj) {
         rc->user = lyn_clone(su);
         refresh_user(rc);
     }
+    /* One click in the Admin Console signed it in, without a password: only here, and until there is a password */
+    if (lyn_session_get(&rc->session, "_lyn_admin_quick") && !lyn_quick_sign_in(app, rc->req)) lyn_req_logout(rc);
 }
 
 static void password_mark(const LynVal *row, char out[17]);
@@ -172,6 +175,7 @@ bool lyn_req_login(LynReqCtx *rc, const LynVal *user) {
     lyn_db_drop_secrets(u);
     lyn_session_regenerate(&rc->session);
     lyn_session_del(&rc->session, "_lyn_admin_pwm"); /* the Admin Console asks again */
+    lyn_session_del(&rc->session, "_lyn_admin_quick");
     if (has_user_table(rc)) {
         LynVal *row = user_row(rc, id);
         if (!row) { lyn_free(u); return false; }
@@ -190,6 +194,7 @@ void lyn_req_logout(LynReqCtx *rc) {
     lyn_session_del(&rc->session, "_user");
     lyn_session_del(&rc->session, "_pwm");
     lyn_session_del(&rc->session, "_lyn_admin_pwm");
+    lyn_session_del(&rc->session, "_lyn_admin_quick");
     lyn_session_regenerate(&rc->session);
     lyn_free(rc->user);
     rc->user = NULL;
@@ -518,7 +523,16 @@ bool lyn_app_is_spa(const LynApp *app) {
     return app && app->paths && strcmp(app->paths->navigation, "spa") == 0;
 }
 
-static void script_tag(LynBuf *b, const char *file) {
+static void script_tag(const LynReqCtx *rc, LynBuf *b, const char *file) {
+    const LynRuntimeFile *f = rc->inline_js ? lyn_runtime_file(file) : NULL;
+    if (f) {
+        lynbuf_puts(b, "\n<script data-lyn-runtime>\n");
+        const char *p = (const char *)f->data, *end = p + f->len, *hit;
+        while (p < end && (hit = strstr(p, "</script"))) { lynbuf_append(b, p, (size_t)(hit - p)); lynbuf_puts(b, "<\\/script"); p = hit + 8; }
+        if (p < end) lynbuf_append(b, p, (size_t)(end - p));
+        lynbuf_puts(b, "\n</script>");
+        return;
+    }
     lynbuf_appendf(b, "\n<script src=\"/_lyn/assets/%s?v=%s\" data-lyn-runtime></script>", file, lyn_runtime_version());
 }
 
@@ -557,15 +571,15 @@ char *lyn_render_document(LynReqCtx *rc, const char *body_html) {
     lynbuf_puts(&b, body);
 
     /* A page without interactive parts gets no JavaScript; others get the files they use */
-    if (rc->needs_lyn || rc->dev || spa) script_tag(&b, "lyn.js");
+    if (rc->needs_lyn || rc->dev || spa) script_tag(rc, &b, "lyn.js");
     /* with "spa" the next page comes without its files, so here are all of them */
-    if (rc->needs_blocks || spa)  script_tag(&b, "blocks.js");
-    if (rc->needs_context || spa) script_tag(&b, "context.js");
-    if (rc->needs_server || spa)  script_tag(&b, "server.js");
-    if (rc->needs_live || spa)    script_tag(&b, "live.js");
-    if (rc->dev || spa) script_tag(&b, "nav.js");
-    if (rc->dev) script_tag(&b, "hmr.js");
-    if (rc->needs_lyn || spa) script_tag(&b, "c.js");
+    if (rc->needs_blocks || spa)  script_tag(rc, &b, "blocks.js");
+    if (rc->needs_context || spa) script_tag(rc, &b, "context.js");
+    if (rc->needs_server || spa)  script_tag(rc, &b, "server.js");
+    if (rc->needs_live || spa)    script_tag(rc, &b, "live.js");
+    if (rc->dev || spa) script_tag(rc, &b, "nav.js");
+    if (rc->dev) script_tag(rc, &b, "hmr.js");
+    if (rc->needs_lyn || spa) script_tag(rc, &b, "c.js");
     if (rc->needs_lyn) {
         lynbuf_puts(&b, "\n<script data-lyn-components>\n");
         for (size_t i = 0; i < rc->used_comps->u.o.len; i++) lynbuf_puts(&b, lyn_as_str(rc->used_comps->u.o.entries[i].val, ""));

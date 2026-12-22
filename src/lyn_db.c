@@ -347,13 +347,25 @@ LynVal *lyn_db_tables(LynDb *db) {
 
 LynVal *lyn_db_table_info(LynDb *db, const char *table) {
     if (!table) return lyn_arr();
-    /* Validate identifier strictly to prevent SQL injection in PRAGMA */
-    for (const char *p = table; *p; p++) {
-        if (!is_ident_char(*p)) return lyn_arr();
-    }
-    char sql[128];
-    snprintf(sql, sizeof(sql), "PRAGMA table_info(%s)", table);
-    return lyn_db_query(db, sql, NULL);
+    /* the name as a value, not as a part of the SQL: it may be any text */
+    LynVal *name = lyn_arr();
+    lyn_arr_push(name, lyn_str(table));
+    LynVal *cols = lyn_db_query(db, "SELECT * FROM pragma_table_info(?)", name);
+    lyn_free(name);
+    return cols;
+}
+
+char *lyn_db_name(const char *name) {
+    if (!name) name = "";
+    size_t n = 0;
+    while (is_ident_char(name[n])) n++;
+    if (n && !name[n] && !isdigit((unsigned char)name[0]) && !sqlite3_keyword_check(name, (int)n)) return lyn_strdup(name);
+    LynBuf b;
+    lynbuf_init(&b);
+    lynbuf_putc(&b, '"');
+    for (const char *p = name; *p; p++) { if (*p == '"') lynbuf_putc(&b, '"'); lynbuf_putc(&b, *p); }
+    lynbuf_putc(&b, '"');
+    return lynbuf_steal(&b);
 }
 
 /* ---------------- Migrations ---------------- */
@@ -619,15 +631,19 @@ bool lyn_model_delete(LynDb *db, const LynModelSchema *schema, int64_t id) {
 
 /* ---------------- Studio's SQL Runner ---------------- */
 
-/* The first word of a statement, after blanks and comments, in capitals */
-static const char *first_word(const char *sql, char *out, size_t cap) {
-    const char *p = sql;
+/* What comes after blanks and comments */
+static const char *skip_blank(const char *p) {
     for (;;) {
         while (*p && isspace((unsigned char)*p)) p++;
         if (p[0] == '-' && p[1] == '-') { while (*p && *p != '\n') p++; continue; }
         if (p[0] == '/' && p[1] == '*') { const char *e = strstr(p + 2, "*/"); p = e ? e + 2 : p + strlen(p); continue; }
-        break;
+        return p;
     }
+}
+
+/* The first word of a statement, after blanks and comments, in capitals */
+static const char *first_word(const char *sql, char *out, size_t cap) {
+    const char *p = skip_blank(sql);
     size_t n = 0;
     while (isalpha((unsigned char)p[n]) && n + 1 < cap) { out[n] = (char)toupper((unsigned char)p[n]); n++; }
     out[n] = '\0';
@@ -681,7 +697,7 @@ LynVal *lyn_db_query_readonly(LynDb *db, const char *sql, size_t keep, int64_t *
     const char *tail = NULL;
     LynVal *rows = NULL;
     if (sqlite3_prepare_v2(h, sql, -1, &stmt, &tail) != SQLITE_OK) { snprintf(why, cap, "%s", sqlite3_errmsg(h)); goto out; }
-    while (tail && *tail && (isspace((unsigned char)*tail) || *tail == ';')) tail++;
+    while (tail && (tail = skip_blank(tail)) && *tail == ';') tail++; /* (a comment after the ; is no statement) */
     if (tail && *tail) { *refused = true; snprintf(why, cap, "it is more than one statement"); goto out; }
     if (!stmt) { *refused = true; snprintf(why, cap, "it is empty"); goto out; }
     if (!sqlite3_stmt_readonly(stmt)) { *refused = true; snprintf(why, cap, "it isn't read-only"); goto out; }

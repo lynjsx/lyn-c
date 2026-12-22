@@ -406,11 +406,23 @@ static int64_t id_of(LynReqCtx *rc) {
 
 static char *body_text(LynReqCtx *rc, const char *key) { return lyn_trim_alloc(lyn_obj_get_str(lyn_obj_get(rc->req, "body"), key, "")); }
 
+/* A body whose fields are what they have to be: text, a whole number as id, and lists of texts or numbers. A list that is
+ * none would otherwise look like one that wasn't sent, and an id that is none like a new role. */
 static bool json_body(LynReqCtx *rc, LynHttpResponse *resp) {
-    const LynVal *b = lyn_obj_get(rc->req, "body");
-    if (b && b->type == LYN_OBJ && b->u.o.len) return true;
-    lyn_admin_fail(resp, 400, "JSON payload required");
-    return false;
+    static const char *const TEXTS[] = {"key", "label", "category", "name", "slug", "description", NULL}, *const LISTS[] = {"permissions", "roleIds", "memberIds", NULL};
+    const LynVal *b = lyn_body(rc->req);
+    char err[160] = "";
+    if (!b->u.o.len) { lyn_admin_fail(resp, 400, "JSON payload required"); return false; }
+    for (int i = 0; TEXTS[i]; i++) free(lyn_body_text(b, TEXTS[i], err, sizeof(err)));
+    lyn_body_int(b, "id", 0, 1, err, sizeof(err));
+    for (int i = 0; LISTS[i] && !*err; i++) {
+        const LynVal *l = lyn_obj_get(b, LISTS[i]);
+        bool ok = !l || l->type == LYN_NULL || l->type == LYN_ARR;
+        for (size_t j = 0; ok && j < lyn_arr_len(l); j++) ok = lyn_arr_get(l, j)->type == LYN_STR || lyn_arr_get(l, j)->type == LYN_INT;
+        if (!ok) snprintf(err, sizeof(err), "\"%s\" has to be a list", LISTS[i]);
+    }
+    if (*err) lyn_admin_fail(resp, 422, err);
+    return !*err;
 }
 
 static void api_permissions(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttpResponse *resp) {
@@ -643,7 +655,16 @@ static void api_inspect(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     char *id = lyn_trim_alloc(lyn_obj_get_str(q, "userId", "")), *check = lyn_trim_alloc(lyn_obj_get_str(q, "check", ""));
     if (!*id) { free(id); free(check); lyn_admin_fail(resp, 400, "Specify userId"); return; }
     LynDb *db = app->perms->db;
-    LynVal *want = lyn_str(id), *row = lyn_account_row(app, want, NULL), *user = lyn_obj(), *in = lyn_arr(), *his = lyn_arr();
+    LynVal *want = lyn_str(id), *row = lyn_account_row(app, want, NULL);
+    char table[97];
+    if (!row && lyn_app_accounts_table(app, table)) {
+        char msg[200];
+        snprintf(msg, sizeof(msg), "There is no account with the id %.100s", id);
+        lyn_free(want); free(id); free(check);
+        lyn_admin_fail(resp, 404, msg);
+        return;
+    }
+    LynVal *user = lyn_obj(), *in = lyn_arr(), *his = lyn_arr();
     static const char *const NAME[] = {"name", "full_name", "username", "email", NULL};
     const char *name = "";
     for (int i = 0; NAME[i] && !*name; i++) name = lyn_obj_get_str(row, NAME[i], "");

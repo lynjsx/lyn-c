@@ -29,6 +29,7 @@ LynVal *lyn_app_graph(const char *root_dir, const LynVal *config);
 /* {files, problems:[{message, file, line, column}]}: what `lync check` finds before the C compiler runs */
 LynVal *lyn_project_check(const char *root_dir);
 bool    lyn_app_clear(const char *root_dir);          /* deletes the compiled files */
+bool    lyn_delete_tree(const char *path);            /* a file, or a folder with what is in it; links aren't followed */
 bool    lyn_app_scaffold_new(const char *target_dir, char *err, size_t cap);
 
 #ifdef __cplusplus

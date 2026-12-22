@@ -134,6 +134,38 @@ static void notice(const char *root, const char *msg) {
     if (first) fprintf(stderr, "[lyn] %s\n", msg);
 }
 
+/* A key of lyn.json that holds something else than it takes, by its name: the default is used, and the rest counts */
+static void check_types(const char *root, const LynVal *config) {
+    static const struct { const char *in, *key, *takes, *kinds; } KEYS[] = { /* kinds: s text, b true/false, f false, l a list, o an object, n a port */
+        {NULL, "name", "text", "s"}, {NULL, "sources", "a list of folders", "slo"}, {NULL, "pages", "a folder, or false for none", "sf"},
+        {NULL, "components", "a folder", "s"}, {NULL, "public", "a folder", "s"}, {NULL, "cache", "a folder", "s"},
+        {NULL, "navigation", "\"spa\" or \"mpa\"", "s"}, {NULL, "bootstrap", "a file", "s"}, {NULL, "database", "a file, or \":memory:\"", "s"},
+        {NULL, "db", "a file, or \":memory:\"", "s"}, {NULL, "migrations", "a folder", "s"}, {NULL, "port", "a whole number from 0 to 65535", "n"},
+        {NULL, "lang", "text", "s"}, {NULL, "sessionCookie", "text", "s"}, {NULL, "cc", "a list of compiler arguments", "l"},
+        {NULL, "auth", "an object", "o"}, {NULL, "admin", "an object", "o"}, {"auth", "table", "text", "s"}, {"auth", "id", "text", "s"},
+        {"admin", "title", "text", "s"}, {"admin", "permission", "text", "s"}, 
+        {"admin", "autoDiscover", "true or false", "b"}, {"admin", "includeAll", "true or false", "b"}, {NULL, NULL, NULL, NULL}};
+    char msg[300];
+    for (int i = 0; KEYS[i].key; i++) {
+        const LynVal *v = lyn_obj_get(KEYS[i].in ? lyn_obj_get(config, KEYS[i].in) : config, KEYS[i].key);
+        if (!v || v->type == LYN_NULL) continue;
+        const char *k = KEYS[i].kinds;
+        bool ok = (v->type == LYN_STR && strchr(k, 's')) || (v->type == LYN_ARR && strchr(k, 'l')) || (v->type == LYN_OBJ && strchr(k, 'o'))
+               || (v->type == LYN_BOOL && (strchr(k, 'b') || (!v->u.b && strchr(k, 'f')))) || (v->type == LYN_INT && v->u.i >= 0 && v->u.i <= 65535 && strchr(k, 'n'));
+        for (size_t j = 0; ok && v->type == LYN_ARR && j < v->u.a.len; j++) ok = v->u.a.items[j]->type == LYN_STR;
+        if (ok) continue;
+        snprintf(msg, sizeof(msg), "lyn.json: \"%s%s%s\" has to be %s: %s", KEYS[i].in ? KEYS[i].in : "", KEYS[i].in ? "." : "", KEYS[i].key, KEYS[i].takes,
+                 v->type == LYN_ARR && strchr(k, 'l') ? "what isn't text in it is left out" : "it is ignored");
+        notice(root, msg);
+    }
+    const LynVal *src = lyn_obj_get(config, "sources");
+    if (src && (src->type == LYN_ARR ? src->u.a.len : src->type == LYN_OBJ ? src->u.o.len : 0) > LYN_MAX_SOURCES) {
+        snprintf(msg, sizeof(msg), "lyn.json: \"sources\" takes %d folders: the ones after them are ignored", LYN_MAX_SOURCES);
+        notice(root, msg);
+    }
+    if (*lyn_obj_get_str(config, "db", "") && *lyn_obj_get_str(config, "database", "")) notice(root, "lyn.json: \"db\" is ignored, because \"database\" is there too");
+}
+
 void lyn_paths_resolve(const char *root, const LynVal *config, LynPaths *p, bool notices) {
     char tmp[PATH_MAX + 64], msg[600];
     memset(p, 0, sizeof(*p));
@@ -150,6 +182,7 @@ void lyn_paths_resolve(const char *root, const LynVal *config, LynPaths *p, bool
         config = own;
     }
     if (config && config->type != LYN_OBJ) config = NULL;
+    if (notices) check_types(root, config);
 #define SOURCE(v) do { if (*(v) && p->nsources < LYN_MAX_SOURCES) project_path(root, v, p->sources[p->nsources++], sizeof(p->sources[0])); } while (0)
 #define KEY(k, dflt, out) do { const char *v_ = lyn_obj_get_str(config, k, ""); project_path(root, *v_ ? v_ : dflt, out, sizeof(out)); } while (0)
 
@@ -1006,6 +1039,9 @@ static bool delete_tree(const char *path, int depth) {
     closedir(dp);
     return rmdir(path) == 0 && ok;
 }
+
+bool lyn_delete_tree(const char *path) { return delete_tree(path, 0); }
+
 bool lyn_app_clear(const char *root_dir) {
     char root[PATH_MAX], p[PATH_MAX + 300];
     if (!realpath(root_dir, root)) return false;
@@ -1014,7 +1050,7 @@ bool lyn_app_clear(const char *root_dir) {
     const char *base = strrchr(pp->cache, '/');
     if (base && strcmp(base, "/.lyn-cache") == 0 && under(root, pp->cache)) ok = delete_tree(pp->cache, 0);
     else { /* a folder that lyn.json names may have other things in it: only what Lyn made goes */
-        static const char *const OURS[] = {"bin", "gen", "sdk", "data", NULL};
+        static const char *const OURS[] = {"bin", "gen", "sdk", "data", "studio-demos", NULL};
         for (int i = 0; OURS[i]; i++) {
             snprintf(p, sizeof(p), "%s/%s", pp->cache, OURS[i]);
             ok = delete_tree(p, 0) && ok;

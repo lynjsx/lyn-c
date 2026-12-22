@@ -151,6 +151,8 @@ struct LynReqCtx {
     char      **pool_strs;
     size_t      pool_str_len;
     size_t      pool_str_cap;
+
+    bool        inline_js;    /* the runtime's scripts stand in the page itself (Studio's demos: a frame without an address) */
 };
 
 void    lyn_req_init(LynReqCtx *rc, LynApp *app, LynVal *req_obj);

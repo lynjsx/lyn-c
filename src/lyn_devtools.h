@@ -32,14 +32,36 @@ char *lyn_script_json(const LynVal *v);
 
 /* The Host's name: lowercased, without the port and IPv6 brackets ("" when there is no Host) */
 void lyn_host_name(const char *host, char *out, size_t cap);
-/* localhost, *.localhost or an IP address */
+/* localhost, *.localhost or an IP address: a name that another site's DNS can't point at this computer */
 bool lyn_host_is_local_name(const char *name);
+/* localhost, *.localhost, 127.0.0.0/8 or ::1: a name of this computer and no other */
+bool lyn_host_is_this_computer(const char *name);
 /* Is name in the comma-separated list of env_key (.env or the process environment)? */
 bool lyn_host_in_env_list(const LynApp *app, const char *env_key, const char *name);
 /* An Origin (other than "null") whose host:port isn't the Host's */
 bool lyn_origin_mismatch(const LynVal *req);
-/* The peer is this computer: 127.0.0.0/8 or ::1, and no proxy header says the request came from elsewhere */
-bool lyn_peer_is_loopback(const LynVal *req);
+
+/* The console's sign-in without a password: only for the developer at this computer. In development, without
+ * LYN_ADMIN_PASSWORD(_HASH), not through a proxy or a tunnel, and asked for by a name of this computer: one in
+ * LYN_ADMIN_HOSTS may be a tunnel's. */
+bool lyn_quick_sign_in(const LynApp *app, const LynVal *req);
+
+/* What a call to Studio's or the console's API sends has to be a JSON object, whatever its Content-Type says; without a
+ * body it is {}. False: it is something else (400). Then its fields: one of the wrong type is an error that names it,
+ * not a value made from it. err stays as it is while nothing is wrong, and keeps the first mistake. */
+bool lyn_body_is_object(LynVal *req);
+const LynVal *lyn_body(const LynVal *req);                                             /* never NULL */
+char *lyn_body_text(const LynVal *body, const char *key, char *err, size_t cap);       /* trimmed; "" when missing */
+bool lyn_body_flag(const LynVal *body, const char *key, char *err, size_t cap);        /* true only for true, 1 and "1" */
+/* A whole number of min or more, also one written as text; fallback when it is missing */
+int64_t lyn_body_int(const LynVal *body, const char *key, int64_t fallback, int64_t min, char *err, size_t cap);
+
+/* Answers with v (and frees it). Text that isn't UTF-8 stays readable JSON (U+FFFD), and a whole number that JavaScript
+ * would round (beyond 2^53) goes as text. */
+void lyn_dev_reply(LynHttpResponse *resp, int status, LynVal *v);
+/* Rows of a table as Studio shows them: a password or token as "[hidden]" (its column is there, its value isn't), bytes
+ * that are no text as "binary, 1,234 bytes: 0x..." */
+void lyn_dev_cells(LynVal *rows);
 
 /* Annotations as the source writes them: ["// @Auth(\"admin\")", "// @RateLimit(10, 60)"] */
 LynVal *lyn_describe_annotations(const LynVal *anns);

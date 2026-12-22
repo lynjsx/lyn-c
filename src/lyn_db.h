@@ -44,6 +44,8 @@ bool    lyn_db_commit(LynDb *db);
 bool    lyn_db_rollback(LynDb *db);
 LynVal *lyn_db_tables(LynDb *db);
 LynVal *lyn_db_table_info(LynDb *db, const char *table);
+/* A table's or column's name as SQL takes it: users stays, order-items and order (a word of SQL) get quotes (free it) */
+char   *lyn_db_name(const char *name);
 
 /* Migrations */
 typedef struct {

@@ -215,8 +215,8 @@ try {
   shape(schema, { ok: 'boolean', title: 'string', prefix: 'string', rpcPath: 'string', studioUrl: 'string', mode: 'string', loggedIn: 'boolean', loginAvailable: 'boolean', user: { id: 'number', name: 'string', email: 'string', role: 'string' },
     framework: { name: 'string', id: 'string', lang: 'string', version: 'string', fileExt: 'string', runtime: 'string', runtimeVersion: 'string', componentsRepo: 'string', keywords: ['string'] },
     features: ['string'], text: 'object', rbacSummary: { permissions: 'number', roles: 'number', groups: 'number' }, counts: { total: 'number', groups: 'number', endpoints: 'number', rpcs: 'number', adminRpcs: 'number', byType: 'object' },
-    groups: [{ name: 'string', slug: 'string', icon: 'any', order: 'number', description: 'string', count: 'number', types: 'object' }],
-    items: [{ id: 'string', kind: 'string', group: 'string', groupSlug: 'string', groupOrder: 'any', type: 'string', title: 'string', description: 'string', icon: 'any', order: 'number', ability: 'any', method: 'string', path: 'any', fn: 'string',
+    groups: [{ name: 'string', slug: 'string', icon: 'string', order: 'number', description: 'string', count: 'number', types: 'object' }],
+    items: [{ id: 'string', kind: 'string', group: 'string', groupSlug: 'string', groupOrder: 'any', type: 'string', title: 'string', description: 'string', icon: 'string', order: 'number', ability: 'any', method: 'string', path: 'any', fn: 'string',
       placeholders: 'object', hasUpload: 'boolean', columns: 'object', attributes: 'object', source: 'string', confirm: 'any', danger: 'boolean', autoLoad: 'boolean', submitLabel: 'string', discovery: 'string', params: 'object' }] }, 'schema');
   same([schema.title, schema.prefix, schema.rpcPath, schema.mode, schema.loggedIn, schema.loginAvailable], ['Tea & Co Admin', '/_lyn/admin', '/_lyn/rpc', 'dev-loopback', true, true], 'the console itself');
   same(schema.features, ['groups', 'login', 'devLogin', 'rbac', 'rbac.inspect', 'docs', 'csv.import', 'csv.export'], 'every feature');
@@ -231,7 +231,7 @@ try {
   same([schema.groups[0].name, schema.groups[0].slug, schema.groups[0].icon, schema.groups[0].order, schema.groups[0].description], ['Shop', 'shop', 'box', 1, 'What is sold'], 'admin_group() comes first');
   const teas = item('Teas');
   same([teas.kind, teas.type, teas.method, teas.path, teas.columns, teas.autoLoad, teas.submitLabel, teas.discovery, teas.description, teas.source, teas.icon], ['endpoint', 'table', 'GET', '/api/admin/teas', ['sku', 'name'], true, 'Load', 'attribute', 'Every tea of the shop', 'ui/admin/actions.lync:6', 'box'], 'an endpoint with @Admin');
-  same(param('Teas', 'sort'), { name: 'sort', label: 'Sort', valueType: 'string', input: 'select', source: 'query', required: false, nullable: false, default: '', placeholder: null, help: null,
+  same(param('Teas', 'sort'), { name: 'sort', label: 'Sort', valueType: 'string', input: 'select', source: 'query', required: false, nullable: false, default: '', placeholder: '', help: '',
     options: [{ value: 'name', label: 'Name' }, { value: 'stock', label: 'In stock' }], min: null, max: null, step: null, rows: 3 }, 'a field with a choice');
   same(item('Change a tea').params.map(p => [p.name, p.valueType, p.input, p.source, p.required, p.default]), [['sku', 'string', 'text', 'path', true, null], ['stock', 'int', 'number', 'body', true, null], ['note', 'string', 'textarea', 'body', false, ''], ['active', 'bool', 'checkbox', 'body', false, false]], 'its fields');
   same([item('Change a tea').placeholders, param('Change a tea', 'stock').min, param('Change a tea', 'stock').step], [['sku'], 0, '1'], 'the placeholders and limits');
@@ -240,7 +240,8 @@ try {
   same([item('Refund').confirm, item('Refund').submitLabel, item('Refund').ability, item('Refund').danger], ['Refund it?', 'Refund', 'billing.refund', false], 'what @Admin says');
   const order = schema.items.find(i => i.method === 'DELETE');
   same([order.discovery, order.type, order.danger, order.group, order.ability, order.confirm, order.attributes.includes('// @Auth("admin")')], ['convention', 'action', true, 'Orders', 'admin', 'Are you sure you want to run Delete Order?', true], 'one without @Admin gets what its name and address say');
-  same([item('Empty the cache').discovery, item('Empty the cache').params.map(p => [p.name, p.valueType, p.default, p.placeholder])], ['registered', [['tag', 'string', null, 'all'], ['limit', 'int', 5, null], ['dry_run', 'bool', false, null]]], 'admin_register()');
+  same([item('Empty the cache').discovery, item('Empty the cache').params.map(p => [p.name, p.valueType, p.default, p.placeholder])], ['registered', [['tag', 'string', null, 'all'], ['limit', 'int', 5, ''], ['dry_run', 'bool', false, '']]], 'admin_register()');
+  same([item('Empty the cache').kind, item('Refund').icon, schema.groups.find(g => g.name === 'Billing').icon], ['admin_rpc', '', ''], 'a registered one runs like any function of the console, and what has no icon says so with ""');
   same([item('Invoice Stats').autoLoad, item('Restock').fn, item('Restock').kind], [false, 'shop.restock', 'rpc'], 'autoLoad=false, and the name the page calls');
 
   /* ---------------- invoke ---------------- */

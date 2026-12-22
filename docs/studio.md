@@ -16,7 +16,10 @@
 ## Who can open it
 
 A browser on this computer that asks for `localhost`, a name that ends in `.localhost`, or an IP address. Other names are
-allowed in `.env`: `LYN_STUDIO_HOSTS=shop.test`. It is off in production, behind a proxy, and for requests from another site.
+allowed in `.env`: `LYN_STUDIO_HOSTS=shop.test`. It is off in production, for requests from another site, and for those that a
+proxy or a tunnel passes on: a header such as `X-Forwarded-For`, `Forwarded`, `Via` or `CF-Connecting-IP` is enough, whatever it
+says. A tunnel that passes on the bare connection (`ssh -R`, `ngrok tcp`) looks like a browser on this computer: don't point one at
+the development server.
 
 What changes something also needs the header `X-Lyn-Studio: 1`, which only Studio's own page can send.
 
@@ -26,21 +29,32 @@ A setting whose name has `secret`, `pass`, `token`, `key`, `private`, `credentia
 (`sk_l••••••••3f9a`; under 8 characters, nothing of it). **Unmask** shows the whole value and **Copy** copies it: both ask
 `POST /_lyn/studio/api/env/reveal`, which gives only what the `.env` file sets, not the process environment.
 
-The profiler hides passwords, tokens and cookies, and the values of queries that write them. The cache tab lists keys, never
-values.
+A column that is called a password, a token, a secret or an API key shows `[hidden]` instead of its value, in the tables and in the
+SQL runner. The profiler hides passwords, tokens and cookies, also in addresses, and the values of queries that write them. The
+cache tab lists keys, never values.
 
 ## SQL
 
 The SQL runner shows the rows it gets as a table, one column per field, the first 200 of them; **JSON** shows what the
-server sent. It runs one `SELECT` that reads, for ten seconds at most. For anything else, switch on **Allow write queries**; the sessions stay out
-of reach.
+server sent. Bytes that are no text show as `binary, 3 bytes: 0xff00fe`. It runs one `SELECT` that reads, for ten seconds at
+most. For anything else, switch on **Allow write queries**; the sessions stay out of reach.
+
+## A page for a table
+
+The generator writes a page with a table's rows, a form that adds one and **Delete** on each, into the pages folder. `Category`
+finds the table `category` or `categories`, whatever its case, and leaves it as it is. When there is none, it also writes a
+migration that makes `categories`: run it in the Migrations tab. The page is your own file then.
+
+A table without a primary key works, too: its rows go by the number SQLite gives them. One that is `WITHOUT ROWID` needs a primary
+key of one column.
 
 ## Components of others
 
 **Online Explorer** lists the components of a GitHub repository, `lynjsx/c-components` unless you name another, shows their code
 and their demo, and copies one into `ui/components`. Both are C of somebody else that runs on your computer, the demo as soon as
-you open it: read the code first. A demo runs in a process of its own, for a minute at most, without the settings of your app; it
-can still read what your account can.
+you open it: read the code first. A demo runs in a process of its own, for ten seconds at most, without the settings of your app
+and with an empty home folder; it can still read what your account can. Its page is shown in a frame with an origin of its own,
+where its scripts reach neither Studio nor the app.
 
 ## The component graph
 

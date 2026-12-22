@@ -92,7 +92,32 @@ const char *lyn_http_header(const LynVal *headers, const char *name) {
 
 static bool is_loopback_ip(const char *ip) {
     if (!ip) return false;
-    return strncmp(ip, "127.", 4) == 0 || strcmp(ip, "::1") == 0 || strcmp(ip, "::ffff:127.0.0.1") == 0;
+    return strncmp(ip, "127.", 4) == 0 || strcmp(ip, "::1") == 0 || strncmp(ip, "::ffff:127.", 11) == 0;
+}
+
+/* A header in which tunnels and proxies say for whom they ask (X_Forwarded.For counts too: some servers in between read
+ * whatever isn't a letter or digit as one and the same). That it is there is enough, whatever is in it. */
+static bool is_forwarding_header(const char *name) {
+    static const char *const H[] = {"forwarded", "via", "x-real-ip", "cf-connecting-ip", "true-client-ip",
+                                    "x-client-ip", "x-cluster-client-ip", "fly-client-ip", NULL};
+    char low[32];
+    size_t n = 0;
+    for (; name[n]; n++) {
+        if (n + 1 >= sizeof(low)) break;
+        low[n] = isalnum((unsigned char)name[n]) ? (char)tolower((unsigned char)name[n]) : '-';
+    }
+    low[n] = '\0';
+    if (strncmp(low, "x-forwarded", 11) == 0) return true; /* -for, -host, -proto, -port ... */
+    for (int i = 0; H[i]; i++) if (strcmp(H[i], low) == 0) return true;
+    return false;
+}
+
+bool lyn_http_is_this_computer(const LynVal *req) {
+    const LynVal *hdrs = lyn_obj_get(req, "headers");
+    const char *ip = lyn_obj_get_str(req, "ip", "");
+    if (!is_loopback_ip(lyn_obj_get_str(req, "peer", ip)) || !is_loopback_ip(ip)) return false;
+    for (size_t i = 0; hdrs && hdrs->type == LYN_OBJ && i < hdrs->u.o.len; i++) if (is_forwarding_header(hdrs->u.o.entries[i].key)) return false;
+    return true;
 }
 
 /* "localhost:8080", "127.0.0.1", "[::1]:8080" */
@@ -130,11 +155,7 @@ bool lyn_http_dev_allowed(const LynApp *app, const LynVal *req, const char **why
     if (!why) why = &dummy;
     LynVal *hdrs = lyn_obj_get(req, "headers");
     if (!app || lyn_env_is_prod(&app->env)) { *why = "off in production"; return false; }
-    if (!is_loopback_ip(lyn_obj_get_str(req, "peer", lyn_obj_get_str(req, "ip", ""))) ||
-        !is_loopback_ip(lyn_obj_get_str(req, "ip", ""))) { *why = "only for this computer"; return false; }
-    if (lyn_http_header(hdrs, "X-Forwarded-For") || lyn_http_header(hdrs, "X_Forwarded_For") ||
-        lyn_http_header(hdrs, "Forwarded") || lyn_http_header(hdrs, "X-Real-IP") ||
-        lyn_http_header(hdrs, "X-Forwarded-Host") || lyn_http_header(hdrs, "Via")) { *why = "not through a proxy"; return false; }
+    if (!lyn_http_is_this_computer(req)) { *why = "only for this computer, not through a proxy or a tunnel"; return false; }
     if (!host_is_local(lyn_http_header(hdrs, "Host"))) { *why = "only as localhost"; return false; }
     if (lyn_http_is_cross_site(req)) { *why = "not from another site"; return false; }
     return true;
@@ -823,14 +844,14 @@ static void hide_secrets(LynVal *v) {
     }
 }
 static void hide_secret_args(const LynApp *app, LynVal *body) {
-    LynVal *calls = lyn_obj_get(body, "batch");
+    LynVal *calls = body && body->type == LYN_ARR ? body : lyn_obj_get(body, "batch"); /* (a list isn't answered, but shown) */
     for (size_t i = 0; i < lyn_arr_len(calls); i++) hide_secret_args(app, lyn_arr_get(calls, i));
     LynVal *args = lyn_obj_get(body, "args");
     const LynVal *fn = lyn_obj_get(app->functions, lyn_obj_get_str(app->rpc, lyn_obj_get_str(body, "fn", ""), ""));
     const LynVal *ps = lyn_obj_get(fn, "params");
     for (size_t i = 0; args && args->type == LYN_ARR && i < lyn_arr_len(args); i++) {
-        /* of a function that isn't known, nothing is kept */
-        if (!fn || lyn_db_is_secret_column(lyn_obj_get_str(lyn_arr_get(ps, i), "name", ""))) {
+        /* of a function that isn't known, nothing is kept, nor what is more than it takes */
+        if (!fn || i >= lyn_arr_len(ps) || lyn_db_is_secret_column(lyn_obj_get_str(lyn_arr_get(ps, i), "name", ""))) {
             lyn_free(args->u.a.items[i]);
             args->u.a.items[i] = lyn_str("[REDACTED]");
         }
@@ -861,6 +882,41 @@ static bool sql_is_secret(const char *sql) {
     return false;
 }
 
+/* An address as it is, but for the values in its query that look secret */
+static LynVal *shown_url(const char *url) {
+    LynBuf b;
+    lynbuf_init(&b);
+    size_t head = strcspn(url, "?");
+    lynbuf_append(&b, url, head);
+    const char *p = url + head;
+    for (char sep = '?'; *p; sep = '&') {
+        lynbuf_putc(&b, sep);
+        p++;
+        size_t n = strcspn(p, "&"), k = strcspn(p, "=&");
+        char *name = lyn_path_decode(p, k);
+        if (k < n && lyn_db_is_secret_column(name)) { lynbuf_append(&b, p, k); lynbuf_puts(&b, "=[REDACTED]"); }
+        else lynbuf_append(&b, p, n);
+        free(name);
+        p += n;
+    }
+    LynVal *v = lyn_strn(b.data ? b.data : "", b.len);
+    lynbuf_free(&b);
+    return v;
+}
+
+static LynVal *shown_header(const char *name, const LynVal *value) {
+    static const char *const WHO[] = {"cookie", "set-cookie", "authorization", "proxy-authorization", NULL};
+    static const char *const WHERE[] = {"referer", "location", "x-original-url", "x-rewrite-url", NULL};
+    char low[128];
+    size_t n = 0;
+    for (; name[n] && n + 1 < sizeof(low); n++) low[n] = name[n] == '-' ? '_' : name[n]; /* X-Api-Key, as api_key */
+    low[n] = '\0';
+    if (lyn_db_is_secret_column(low)) return lyn_str("[REDACTED]");
+    for (int i = 0; WHO[i]; i++) if (lyn_strcasecmp(name, WHO[i]) == 0) return lyn_str("[REDACTED]");
+    for (int i = 0; WHERE[i]; i++) if (lyn_strcasecmp(name, WHERE[i]) == 0) return shown_url(lyn_as_str(value, ""));
+    return lyn_clone(value);
+}
+
 static LynVal *profile_entry(LynApp *app, LynReqCtx *rc, size_t q_start) {
     static unsigned seq;
     const LynVal *req = rc->req;
@@ -879,21 +935,12 @@ static LynVal *profile_entry(LynApp *app, LynReqCtx *rc, size_t q_start) {
     lyn_obj_set_double(e, "timestamp", (double)now.tv_sec + (double)(now.tv_nsec / 1000000) / 1000.0);
     lyn_obj_set_str(e, "method", lyn_obj_get_str(req, "method", "GET"));
 
-    /* the address with its query, a value that looks secret left out */
     LynBuf uri;
     lynbuf_init(&uri);
     lynbuf_puts(&uri, path);
-    for (const char *p = qs, *sep = "?"; *p; sep = "&") {
-        size_t n = strcspn(p, "&"), k = strcspn(p, "=&");
-        char *name = lyn_path_decode(p, k);
-        lynbuf_puts(&uri, sep);
-        if (k < n && lyn_db_is_secret_column(name)) { lynbuf_append(&uri, p, k); lynbuf_puts(&uri, "=[REDACTED]"); }
-        else lynbuf_append(&uri, p, n);
-        free(name);
-        p += n;
-        if (*p) p++;
-    }
-    lyn_obj_set_str(e, "uri", uri.data);
+    if (*qs) lynbuf_putc(&uri, '?');
+    lynbuf_puts(&uri, qs);
+    lyn_obj_set(e, "uri", shown_url(uri.data));
     lynbuf_free(&uri);
     lyn_obj_set_str(e, "path", path);
     lyn_obj_set_str(e, "ip", lyn_obj_get_str(req, "ip", ""));
@@ -919,9 +966,7 @@ static LynVal *profile_entry(LynApp *app, LynReqCtx *rc, size_t q_start) {
     LynVal *hdrs = lyn_obj();
     const LynVal *in = lyn_obj_get(req, "headers");
     for (size_t i = 0; in && in->type == LYN_OBJ && i < in->u.o.len; i++) {
-        const char *k = in->u.o.entries[i].key;
-        bool hide = lyn_strcasecmp(k, "cookie") == 0 || lyn_strcasecmp(k, "authorization") == 0 || lyn_strcasecmp(k, "proxy-authorization") == 0 || lyn_db_is_secret_column(k);
-        lyn_obj_set(hdrs, k, hide ? lyn_str("[REDACTED]") : lyn_clone(in->u.o.entries[i].val));
+        lyn_obj_set(hdrs, in->u.o.entries[i].key, shown_header(in->u.o.entries[i].key, in->u.o.entries[i].val));
     }
     lyn_obj_set(e, "headers", hdrs);
 
@@ -984,7 +1029,7 @@ static void profile_done(LynApp *app, LynVal *e, const LynHttpResponse *resp, do
     lyn_obj_set_int(r, "size", (int64_t)resp->body_len);
     if (resp->ctype) lyn_obj_set_str(h, "Content-Type", resp->ctype);
     for (size_t i = 0; resp->headers && i < resp->headers->u.o.len; i++)
-        lyn_obj_set(h, resp->headers->u.o.entries[i].key, lyn_clone(resp->headers->u.o.entries[i].val));
+        lyn_obj_set(h, resp->headers->u.o.entries[i].key, shown_header(resp->headers->u.o.entries[i].key, resp->headers->u.o.entries[i].val));
     if (lyn_arr_len(resp->set_cookies)) lyn_obj_set_str(h, "Set-Cookie", "[REDACTED]");
     lyn_obj_set(r, "headers", h);
     bool json = resp->ctype && strstr(resp->ctype, "json"), text = json || (resp->ctype && strncmp(resp->ctype, "text/", 5) == 0);
