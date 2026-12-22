@@ -63,6 +63,7 @@ void       lyn_server_stop(LynServer *srv);
 
 /* Forward hooks implemented in lyn_admin.c and lyn_studio.c */
 bool lyn_admin_handle(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp);
+void lyn_admin_slug(const char *group, char *out, size_t cap); /* "Billing Ops" -> "billing-ops": two groups with the same one are one */
 bool lyn_studio_handle(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp);
 
 #ifdef __cplusplus

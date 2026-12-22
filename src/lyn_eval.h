@@ -24,6 +24,7 @@ typedef LynVal *(*LynEndpointFn)(LynReqCtx *rc);
 typedef void    (*LynInitFn)(LynApp *app);
 typedef LynVal *(*LynJobFn)(LynReqCtx *rc, const LynVal *payload, int64_t job_id, const char *lease);
 typedef void    (*LynModuleRegisterFn)(LynApp *app);
+typedef LynVal *(*LynAdminRun)(const LynVal *args);
 
 typedef struct {
     char *name;
@@ -95,6 +96,10 @@ struct LynApp {
     LynVal         *routes;       /* array of { path, component, file } */
     LynVal         *endpoints;    /* array of { method, path, fn, annotations, file } */
     LynVal         *admin_items;  /* auto-discovered @Admin views */
+    LynVal         *admin_groups; /* admin_group(): slug -> {name, icon, order, description} */
+    LynVal         *admin_own;    /* admin_register(): array of {id, title, params, ...}, and what runs, in the same order */
+    LynAdminRun    *admin_runs;
+    LynVal         *permission_uses; /* array of {key, kind, tag, component, file, line}, for Access Control */
     LynVal         *services;     /* auto-discovered @Service endpoints */
     char           *layout_comp;
     char           *notfound_comp;
@@ -137,6 +142,7 @@ struct LynReqCtx {
     int         retry_after;
     int         err_status;
     char        err_msg[512];
+    LynVal     *err_fields;   /* {field: [message]} of lyn_throw_invalid, or NULL */
 
     /* Request-scoped pool (auto-freed in lyn_req_free) */
     LynVal    **pool_vals;
@@ -150,6 +156,8 @@ struct LynReqCtx {
 void    lyn_req_init(LynReqCtx *rc, LynApp *app, LynVal *req_obj);
 void    lyn_req_free(LynReqCtx *rc);
 
+/* Who calls: the browser (/_lyn/rpc: only functions it may call, their guards, the types of the values), the Admin
+ * Console (any function; the console has checked the guards and the values already) or the server itself */
 enum { LYN_CALL_BROWSER = 1, LYN_CALL_ADMIN, LYN_CALL_SERVER };
 
 LynVal *lyn_call_function(LynReqCtx *rc, const char *fn_name, const LynVal *args,
@@ -163,6 +171,9 @@ int     lyn_guard(LynReqCtx *rc, const LynVal *annotations, const char *what, ch
 bool    lyn_req_can(LynReqCtx *rc, const char *perm);
 bool    lyn_req_login(LynReqCtx *rc, const LynVal *user);
 void    lyn_req_logout(LynReqCtx *rc);
+/* The account's row now, without looking at the session; NULL when it is gone or there is no table. mark: tells one
+ * stored password from another */
+LynVal *lyn_account_row(LynApp *app, const LynVal *id, char mark[17]);
 /* The table with the accounts, for the Admin Console and Studio: "auth" in lyn.json, else a table users or members */
 bool    lyn_app_accounts_table(const LynApp *app, char out[97]);
 

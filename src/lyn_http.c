@@ -407,13 +407,33 @@ static void json_error(LynHttpResponse *resp, int status, const char *msg) {
  * /_lyn/rpc: server functions that browser code calls
  * ========================================================================= */
 
+/* {name: value}, as the forms of the Admin Console send it, for a function that names its parameters */
+static bool named_args_ok(LynReqCtx *rc, const char *fn, const LynVal *args) {
+    const LynVal *meta = lyn_obj_get(rc->app->functions, lyn_obj_get_str(rc->app->rpc, fn, "")), *params = lyn_obj_get(meta, "params");
+    if (!meta || lyn_obj_get_bool(meta, "takesAll", false)) return meta && lyn_obj_has(lyn_obj_get(meta, "annotations"), "Admin");
+    for (size_t i = 0; i < args->u.o.len; i++) {
+        bool there = false;
+        for (size_t k = 0; k < lyn_arr_len(params) && !there; k++)
+            there = strcmp(lyn_obj_get_str(lyn_arr_get(params, k), "name", ""), args->u.o.entries[i].key) == 0;
+        if (!there) return false;
+    }
+    return true;
+}
+
 static LynVal *rpc_one(LynReqCtx *rc, const char *fn, const LynVal *args, int *status, char *err, size_t cap) {
+    if (args && args->type == LYN_OBJ && lyn_obj_has(rc->app->rpc, fn) && named_args_ok(rc, fn, args))
+        return lyn_eval_function(rc, fn, args, true, status, err, cap);
     if (args && args->type != LYN_ARR && args->type != LYN_NULL) {
         *status = 422;
         snprintf(err, cap, "args must be a list");
         return NULL;
     }
     return lyn_eval_function(rc, fn, args && args->type == LYN_ARR ? args : NULL, true, status, err, cap);
+}
+
+/* What lyn_throw_invalid said about each field */
+static void with_fields(LynReqCtx *rc, LynVal *out) {
+    if (rc->err_fields) lyn_obj_set(out, "errors", lyn_clone(rc->err_fields));
 }
 
 static void handle_rpc(LynReqCtx *rc, LynHttpResponse *resp) {
@@ -456,7 +476,7 @@ static void handle_rpc(LynReqCtx *rc, LynHttpResponse *resp) {
             LynVal *ro = lyn_obj();
             lyn_obj_set_bool(ro, "ok", rv != NULL);
             if (rv) lyn_obj_set(ro, "result", rv);
-            else { lyn_obj_set_int(ro, "status", st); lyn_obj_set_str(ro, "error", eb[0] ? eb : "RPC failed"); }
+            else { lyn_obj_set_int(ro, "status", st); lyn_obj_set_str(ro, "error", eb[0] ? eb : "RPC failed"); if (st == 422) with_fields(rc, ro); }
             lyn_arr_push(results, ro);
         }
         lyn_obj_set_bool(out, "ok", true);
@@ -466,7 +486,7 @@ static void handle_rpc(LynReqCtx *rc, LynHttpResponse *resp) {
         LynVal *rv = rpc_one(rc, lyn_obj_get_str(payload, "fn", ""), lyn_obj_get(payload, "args"), &status, eb, sizeof(eb));
         lyn_obj_set_bool(out, "ok", rv != NULL);
         if (rv) { lyn_obj_set(out, "result", rv); status = 200; }
-        else { lyn_obj_set_str(out, "error", eb[0] ? eb : "RPC failed"); if (status < 400) status = 400; }
+        else { lyn_obj_set_str(out, "error", eb[0] ? eb : "RPC failed"); if (status < 400) status = 400; if (status == 422) with_fields(rc, out); }
         if (status == 429 && rc->retry_after > 0) {
             char ra[16]; snprintf(ra, sizeof(ra), "%d", rc->retry_after);
             lyn_obj_set_str(resp->headers, "Retry-After", ra);
@@ -657,8 +677,14 @@ static void handle_endpoint(LynReqCtx *rc, LynHttpResponse *resp, const LynVal *
     }
     int status = 200;
     LynVal *rv = lyn_eval_endpoint(rc, ast, &status, err, sizeof(err));
-    if (!rv) json_error(resp, status >= 400 ? status : 500, err[0] ? err : "The endpoint failed");
-    else if (rc->page.redirect_url) lyn_http_resp_set_body(resp, rc->page.status, "text/plain", "", 0);
+    if (!rv) {
+        LynVal *e = lyn_obj();
+        lyn_obj_set_bool(e, "ok", false);
+        lyn_obj_set_str(e, "error", err[0] ? err : "The endpoint failed");
+        if (status == 422) with_fields(rc, e);
+        lyn_http_resp_set_json(resp, status >= 400 ? status : 500, e);
+        lyn_free(e);
+    } else if (rc->page.redirect_url) lyn_http_resp_set_body(resp, rc->page.status, "text/plain", "", 0);
     else if (rc->page.is_raw) lyn_http_resp_set_body(resp, rc->page.status, rc->page.raw_ctype, rc->page.raw_body, rc->page.raw_body_len);
     else lyn_http_resp_set_json(resp, rc->page.status, rv);
     lyn_free(rv);

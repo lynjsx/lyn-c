@@ -703,6 +703,8 @@ static bool compile_and_load(LynApp *app, bool load_runtime, LynVal *errors) {
         EACH(l) lyn_schedule_add(&app->schedule, S(lyn_arr_get(l, k), "fn"), S(lyn_arr_get(l, k), "cron"));
         l = lyn_obj_get(cr->ast, "admin");
         EACH(l) lyn_arr_push(app->admin_items, lyn_clone(lyn_arr_get(l, k)));
+        l = lyn_obj_get(cr->ast, "permissionUses");
+        EACH(l) lyn_arr_push(app->permission_uses, lyn_clone(lyn_arr_get(l, k)));
         l = lyn_obj_get(cr->ast, "permissions");
         EACH(l) {
             const LynVal *x = lyn_arr_get(l, k);
@@ -860,6 +862,9 @@ static LynApp *new_app(const char *root_dir, bool check, LynVal *errors) {
     app->routes        = lyn_arr();
     app->endpoints     = lyn_arr();
     app->admin_items   = lyn_arr();
+    app->admin_groups  = lyn_obj();
+    app->admin_own     = lyn_arr();
+    app->permission_uses = lyn_arr();
     app->services      = lyn_arr();
     app->profiler_reqs = lyn_arr();
     return app;
@@ -972,6 +977,10 @@ void lyn_app_free(LynApp *app) {
     lyn_free(app->routes);
     lyn_free(app->endpoints);
     lyn_free(app->admin_items);
+    lyn_free(app->admin_groups);
+    lyn_free(app->admin_own);
+    free(app->admin_runs);
+    lyn_free(app->permission_uses);
     lyn_free(app->services);
     lyn_free(app->profiler_reqs);
     free(app->layout_comp);

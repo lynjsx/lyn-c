@@ -100,6 +100,8 @@ void lyn_req_init(LynReqCtx *rc, LynApp *app, LynVal *req_obj) {
     }
 }
 
+static void password_mark(const LynVal *row, char out[17]);
+
 static LynVal *user_row(LynReqCtx *rc, const LynVal *id) {
     LynVal *cfg = rc->app && rc->app->config ? lyn_obj_get(rc->app->config, "auth") : NULL;
     const char *table = lyn_obj_get_str(cfg, "table", "");
@@ -117,6 +119,20 @@ static LynVal *user_row(LynReqCtx *rc, const LynVal *id) {
 static bool has_user_table(const LynReqCtx *rc) {
     LynVal *cfg = rc->app && rc->app->config ? lyn_obj_get(rc->app->config, "auth") : NULL;
     return *lyn_obj_get_str(cfg, "table", "") != '\0';
+}
+
+LynVal *lyn_account_row(LynApp *app, const LynVal *id, char mark[17]) {
+    char table[97], sql[256];
+    if (mark) mark[0] = '\0';
+    if (!id || !lyn_app_accounts_table(app, table)) return NULL;
+    const char *col = lyn_obj_get_str(lyn_obj_get(app->config, "auth"), "id", "id");
+    snprintf(sql, sizeof(sql), "SELECT * FROM \"%s\" WHERE \"%s\" = ?", table, col);
+    LynVal *p = lyn_arr();
+    lyn_arr_push(p, lyn_clone(id));
+    LynVal *row = lyn_db_query_one(app->db, sql, p);
+    lyn_free(p);
+    if (row && mark) password_mark(row, mark);
+    return row;
 }
 
 static void password_mark(const LynVal *row, char out[17]) {
@@ -155,6 +171,7 @@ bool lyn_req_login(LynReqCtx *rc, const LynVal *user) {
     LynVal *u = lyn_clone(user);
     lyn_db_drop_secrets(u);
     lyn_session_regenerate(&rc->session);
+    lyn_session_del(&rc->session, "_lyn_admin_pwm"); /* the Admin Console asks again */
     if (has_user_table(rc)) {
         LynVal *row = user_row(rc, id);
         if (!row) { lyn_free(u); return false; }
@@ -172,6 +189,7 @@ bool lyn_req_login(LynReqCtx *rc, const LynVal *user) {
 void lyn_req_logout(LynReqCtx *rc) {
     lyn_session_del(&rc->session, "_user");
     lyn_session_del(&rc->session, "_pwm");
+    lyn_session_del(&rc->session, "_lyn_admin_pwm");
     lyn_session_regenerate(&rc->session);
     lyn_free(rc->user);
     rc->user = NULL;
@@ -254,12 +272,20 @@ void lyn_req_free(LynReqCtx *rc) {
     lyn_free(rc->user);
     lyn_free(rc->used_comps);
     lyn_free(rc->route_info);
+    lyn_free(rc->err_fields);
     memset(rc, 0, sizeof(*rc));
 }
 
 /* =========================================================================
  * Functions, Endpoints, Jobs, Components & HTML Document
  * ========================================================================= */
+
+static void no_error(LynReqCtx *rc) {
+    rc->err_status = 0;
+    rc->err_msg[0] = '\0';
+    lyn_free(rc->err_fields);
+    rc->err_fields = NULL;
+}
 
 static bool check_param_type(const LynVal *p, const LynVal *v) {
     const char *t = lyn_obj_get_str(p, "type", "any");
@@ -305,18 +331,6 @@ LynVal *lyn_call_function(LynReqCtx *rc, const char *fn_name, const LynVal *args
     }
 
     LynVal *meta = lyn_obj_get(rc->app->functions, real_name);
-    if (!meta && from == LYN_CALL_ADMIN) {
-        /* Admin may also invoke an endpoint by name */
-        for (size_t i = 0; i < lyn_arr_len(rc->app->endpoints); i++) {
-            LynVal *ep = lyn_arr_get(rc->app->endpoints, i);
-            const char *path = lyn_obj_get_str(ep, "path", "");
-            bool shown = lyn_obj_has(lyn_obj_get(ep, "annotations"), "Admin") ||
-                         strncmp(path, "/api/admin/", 11) == 0 || strncmp(path, "/admin/", 7) == 0;
-            if (shown && strcmp(lyn_obj_get_str(ep, "fn", ""), real_name) == 0) {
-                return lyn_eval_endpoint(rc, ep, http_status_out, err_buf, err_cap);
-            }
-        }
-    }
     if (!meta) {
         if (http_status_out) *http_status_out = 404;
         snprintf(err_buf, err_cap, "Unknown function");
@@ -327,24 +341,12 @@ LynVal *lyn_call_function(LynReqCtx *rc, const char *fn_name, const LynVal *args
     if (from == LYN_CALL_BROWSER) {
         int st = lyn_guard(rc, anns, real_name, err_buf, err_cap);
         if (st) { if (http_status_out) *http_status_out = st; return NULL; }
-    } else if (from == LYN_CALL_ADMIN) {
-        if (!lyn_obj_has(anns, "Admin")) {
-            if (http_status_out) *http_status_out = 404;
-            snprintf(err_buf, err_cap, "Unknown function");
-            return NULL;
-        }
-        /* An administrator may call them all. Who is in the console with the permission admin.access needs what is asked for. */
-        const char *role = lyn_obj_get_str(rc->user, "role", "");
-        if (rc->user && strcmp(role, "admin") != 0 && strcmp(role, "superadmin") != 0) {
-            int st = lyn_guard(rc, anns, real_name, err_buf, err_cap);
-            if (st) { if (http_status_out) *http_status_out = st; return NULL; }
-        }
     }
 
     /* H-24: the browser sends what the parameters of the C function take */
     LynVal *params = lyn_obj_get(meta, "params");
     LynVal *by_name = NULL;
-    if (from == LYN_CALL_ADMIN && args && args->type == LYN_OBJ) { /* the form of the console: {"name": value} */
+    if (from != LYN_CALL_SERVER && args && args->type == LYN_OBJ && !lyn_obj_get_bool(meta, "takesAll", false)) { /* a form of the console: {"name": value} */
         args = by_name = lyn_call_args(params, args);
         LynReqCtx *now = lyn_cur_rc();
         lyn_set_cur_rc(rc);
@@ -378,8 +380,7 @@ LynVal *lyn_call_function(LynReqCtx *rc, const char *fn_name, const LynVal *args
     }
 
     LynReqCtx *prev = lyn_cur_rc();
-    rc->err_status = 0;
-    rc->err_msg[0] = '\0';
+    no_error(rc);
     lyn_set_cur_rc(rc);
     LynVal *empty_args = args ? NULL : lyn_arr();
     LynVal *res = fn(rc, args ? args : empty_args);
@@ -421,7 +422,7 @@ LynVal *lyn_eval_endpoint(LynReqCtx *rc, const LynVal *ep_ast, int *status, char
             return NULL;
         }
         LynReqCtx *prev = lyn_cur_rc();
-        rc->err_status = 0; rc->err_msg[0] = '\0';
+        no_error(rc);
         lyn_set_cur_rc(rc);
         LynVal *a = lyn_arr();
         LynVal *res = rfn(rc, a);
@@ -432,7 +433,7 @@ LynVal *lyn_eval_endpoint(LynReqCtx *rc, const LynVal *ep_ast, int *status, char
     }
 
     LynReqCtx *prev = lyn_cur_rc();
-    rc->err_status = 0; rc->err_msg[0] = '\0';
+    no_error(rc);
     lyn_set_cur_rc(rc);
     LynVal *res = fn(rc);
     lyn_set_cur_rc(prev);
@@ -454,7 +455,7 @@ LynVal *lyn_run_job(LynReqCtx *rc, const LynVal *job, char *err, size_t cap) {
         return NULL;
     }
     LynReqCtx *prev = lyn_cur_rc();
-    rc->err_status = 0; rc->err_msg[0] = '\0';
+    no_error(rc);
     lyn_set_cur_rc(rc);
     LynVal *res = fn(rc, lyn_obj_get(job, "payload"), lyn_obj_get_int(job, "id", 0), lyn_obj_get_str(job, "lease", ""));
     lyn_set_cur_rc(prev);

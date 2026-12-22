@@ -194,7 +194,7 @@ static void forget_old(LynRateLimiter *rl, int64_t now) {
     for (size_t i = 0; i < n; i++) {
         LynKV *kv = &rl->buckets->u.o.entries[i];
         int64_t last = lyn_to_int(lyn_arr_get(kv->val, lyn_arr_len(kv->val) - 1));
-        if (now - last > 3600 || (n >= 100000 && i < n / 2)) continue;
+        if (now - last > (strncmp(kv->key, "keep|", 5) == 0 ? 30 * 86400 : 3600) || (n >= 100000 && i < n / 2)) continue;
         lyn_obj_set(keep, kv->key, kv->val);
         kv->val = NULL;
     }
@@ -231,6 +231,24 @@ bool lyn_rl_allow(LynRateLimiter *rl, const char *key, int max_hits, int window_
     lyn_obj_set(rl->buckets, key, fresh);
     pthread_mutex_unlock(&rl->mu);
     return allowed;
+}
+
+int lyn_rl_hits(LynRateLimiter *rl, const char *key, int window_sec) {
+    if (!rl || !key) return 0;
+    pthread_mutex_lock(&rl->mu);
+    int64_t cutoff = (int64_t)time(NULL) - window_sec;
+    const LynVal *b = lyn_obj_get(rl->buckets, key);
+    int n = 0;
+    for (size_t i = 0; i < lyn_arr_len(b); i++) n += lyn_to_int(lyn_arr_get(b, i)) > cutoff;
+    pthread_mutex_unlock(&rl->mu);
+    return n;
+}
+
+void lyn_rl_clear(LynRateLimiter *rl, const char *key) {
+    if (!rl || !key) return;
+    pthread_mutex_lock(&rl->mu);
+    lyn_obj_del(rl->buckets, key);
+    pthread_mutex_unlock(&rl->mu);
 }
 
 static bool ip_in_csv(const char *ip, const char *csv) {

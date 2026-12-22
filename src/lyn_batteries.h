@@ -33,6 +33,10 @@ typedef struct {
 void  lyn_rl_init(LynRateLimiter *rl);
 void  lyn_rl_free(LynRateLimiter *rl);
 bool  lyn_rl_allow(LynRateLimiter *rl, const char *key, int max_hits, int window_sec, int *retry_after_out);
+/* How often in the last window_sec seconds, without counting this time; and forget a key. A key that begins with
+ * "keep|" stays for 30 days when others are cleared away. */
+int   lyn_rl_hits(LynRateLimiter *rl, const char *key, int window_sec);
+void  lyn_rl_clear(LynRateLimiter *rl, const char *key);
 char *lyn_resolve_client_ip(const char *remote_addr, const char *xff_hdr, const char *trusted_proxies_csv);
 
 /* ---------------- Cache (Memory / File / Redis RESP2) ---------------- */

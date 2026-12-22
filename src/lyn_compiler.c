@@ -82,7 +82,7 @@ static const AnnSpec ANN[] = {
     {"Permission", A_COMP | A_FN, 1, 1, 's', " group label ", "@Permission(\"loans.approve\")"},
     {"RateLimit", A_COMP | A_FN, 2, 2, 'i', NULL, "@RateLimit(10, 60): 10 times in 60 seconds"},
     {"Rpc", A_FN, 1, 1, 's', NULL, "@Rpc(\"signIn\")"},
-    {"Admin", A_FN, 0, 0, 0, " group type renderer kind title label description icon order groupOrder confirm danger submitLabel ", "@Admin(label=\"Members\", renderer=\"table\", group=\"People\")"},
+    {"Admin", A_FN, 0, 0, 0, " group type renderer kind title label description icon order groupOrder confirm danger submitLabel ability columns fields autoLoad hidden ", "@Admin(title=\"Members\", type=\"table\", group=\"People\")"},
     {"Scheduled", A_FN, 1, 1, 's', NULL, "@Scheduled(\"30 8 * * 1-5\")"},
     {"Job", A_FN, 1, 1, 's', NULL, "@Job(\"send_digest\")"},
     {"Service", A_FN, 0, 1, 's', NULL, "@Service"},
@@ -172,13 +172,22 @@ static LynVal *ann_args(Cur *c, const AnnSpec *a, char *why, size_t cap) {
             if (lyn_obj_has(val, k)) { snprintf(why, cap, "%s= is here twice", k); goto bad; }
             c->p = eq + 1;
             LynVal *v = ann_value(c, &quoted);
-            bool num = strcmp(k, "order") == 0 || strcmp(k, "groupOrder") == 0, yes = strcmp(k, "danger") == 0;
+            bool num = strcmp(k, "order") == 0 || strcmp(k, "groupOrder") == 0;
+            bool yes = strcmp(k, "danger") == 0 || strcmp(k, "autoLoad") == 0 || strcmp(k, "hidden") == 0;
             if (!v || (num ? v->type != LYN_INT : yes ? v->type != LYN_BOOL : !quoted)) { lyn_free(v); snprintf(why, cap, num ? "%s= takes a whole number" : yes ? "%s= takes true or false" : "%s= takes text in quotes", k); goto bad; }
             if (strcmp(k, "type") == 0 || strcmp(k, "renderer") == 0 || strcmp(k, "kind") == 0) {
                 static const char *const R[] = {"stats", "table", "chart", "log", "detail", "form", "action", "import", "custom", "cards", "timeline", "kv", "json", "markdown", "html", NULL};
                 bool ok = false;
                 for (int i = 0; R[i]; i++) ok = ok || strcmp(R[i], lyn_as_str(v, "")) == 0;
                 if (!ok) { snprintf(why, cap, "there is no %s \"%s\"", k, lyn_as_str(v, "")); lyn_free(v); goto bad; }
+            }
+            if (strcmp(k, "fields") == 0) { /* fields='{"role": {"options": ["admin", "member"]}}' */
+                LynVal *f = lyn_json_parse(lyn_as_str(v, ""), NULL, 0);
+                bool ok = f && f->type == LYN_OBJ;
+                for (size_t i = 0; ok && i < f->u.o.len; i++) ok = f->u.o.entries[i].val->type == LYN_OBJ;
+                lyn_free(v);
+                if (!ok) { lyn_free(f); snprintf(why, cap, "fields= takes JSON in single quotes: fields='{\"role\": {\"label\": \"Role\"}}'"); goto bad; }
+                v = f;
             }
             lyn_obj_set(val, k, v);
         } else {
@@ -478,7 +487,7 @@ static LynDecl *new_decl(LynModule *m, int kind, size_t s, int *cap) {
     }
     LynDecl *d = &m->d[m->nd++];
     memset(d, 0, sizeof(*d));
-    d->kind = kind; d->s = s; d->name = d->qname = d->cname = d->wire = "";
+    d->kind = kind; d->s = s; d->name = d->qname = d->cname = d->wire = d->doc = "";
     return d;
 }
 
@@ -506,6 +515,17 @@ static LynVal *unused(LynModule *m, LynVal *anns, const char *why) {
 }
 static const char *const NOT_ABOVE = ". It goes in a comment above the function it is for";
 
+/* The first line of text in the comment [s, e), or "" for one with annotations */
+static const char *doc_line(LynModule *m, size_t s, size_t e) {
+    const char *t = m->src.text;
+    while (s < e && (t[s] == '*' || t[s] == '/' || t[s] == '-' || t[s] == '=' || isspace((unsigned char)t[s]))) s++;
+    if (s >= e || t[s] == '@') return "";
+    size_t end = s;
+    while (end < e && t[end] != '\n' && t[end] != '\r') end++;
+    while (end > s && (isspace((unsigned char)t[end - 1]) || t[end - 1] == '*' || t[end - 1] == '-' || t[end - 1] == '=')) end--;
+    return lyn_mem_text(m->src.mem, t + s, end - s);
+}
+
 static void read_module(LynModule *m) {
     const char *t = m->src.text;
     size_t n = m->src.len, i = 0;
@@ -519,11 +539,15 @@ static void read_module(LynModule *m) {
     m->anns = lyn_obj();
     m->ns = "";
     if (n >= 3 && memcmp(t, "\xEF\xBB\xBF", 3) == 0) i = 3;
+    const char *doc = "";
     for (;;) {
-        while (i < n && isspace((unsigned char)t[i])) i++;
+        int lines = 0;
+        while (i < n && isspace((unsigned char)t[i])) lines += t[i++] == '\n';
+        if (lines > 1) doc = ""; /* an empty line: that comment isn't about what comes now */
         if (i >= n) break;
         if (t[i] == '/' && (t[i + 1] == '/' || t[i + 1] == '*')) {
             size_t e = lyn_c_skip(t, i, n);
+            if (!*doc) doc = doc_line(m, i + 2, t[i + 1] == '*' && e >= i + 4 ? e - 2 : e);
             read_annotations(m, i + 2, t[i + 1] == '*' && e >= i + 4 ? e - 2 : e, first, anns);
             i = e > i ? e : n;
             continue;
@@ -541,6 +565,7 @@ static void read_module(LynModule *m) {
             anns = unused(m, anns, NOT_ABOVE);
             if (strncmp(t + k, "include", 7) == 0) { if (first) m->after_includes = e; local_includes(m->pr, t, i, e, dir, g_root ? g_root : dir); }
             i = e;
+            doc = "";
             continue;
         }
         size_t s = i;
@@ -562,6 +587,8 @@ static void read_module(LynModule *m) {
             d->body = i; d->e = e + 1; d->name_at = at_; d->name = p.name; d->is_static = is_static; d->proto = p;
             d->anns = anns;
             anns = lyn_obj();
+            d->doc = doc;
+            doc = "";
             if (mark && !comp) lyn_src_error(&m->src, at_, "SYNTAX", "%s returns markup, so its type is LynNode: LynNode %s(...)", p.name, p.name);
             else if (mark && !isupper((unsigned char)*p.name)) lyn_src_error(&m->src, at_, "SYNTAX", "The name of a component starts with a capital letter: %c%s", toupper((unsigned char)*p.name), p.name + 1);
             annotations_in_body(m, i + 1, e);
@@ -583,8 +610,16 @@ static void read_module(LynModule *m) {
         anns = unused(m, anns, NOT_ABOVE);
         i = d->e;
         first = false;
+        doc = "";
     }
     lyn_free(unused(m, anns, ": nothing follows it"));
+}
+
+/* (const LynVal *args) alone takes whatever comes */
+static bool takes_all(const LynProto *p) {
+    int take = 0, at = -1;
+    for (int i = 0; i < p->nparams; i++) if (type_kind(p->params[i].type) != 'r' && type_kind(p->params[i].type) != 'c') { take++; at = i; }
+    return take == 1 && type_kind(p->params[at].type) == 'v' && strcmp(p->params[at].name, "args") == 0;
 }
 
 static void name_decls(LynModule *m) {
@@ -622,6 +657,12 @@ static void name_decls(LynModule *m) {
                 lyn_src_error(&m->src, pos, "SYNTAX", init ? "@Init functions take (LynApp *app) or nothing" : ep ? "%s takes (LynReq *req) or nothing. What is in the address comes from req_param(\"id\") and req_query(\"page\")"
                     : lyn_obj_has(d->anns, "Scheduled") ? "%s is started by the clock: it takes nothing" : "%s can't be given a %s. It can take LynVal *, const char *, bool, whole numbers and double", d->name, q->type);
             if (job && ty != 'v' && ty != 'i' && ty != 's' && ty != 'c') lyn_src_error(&m->src, pos, "SYNTAX", "A job takes (const LynVal *payload, int64_t job_id, const char *lease)");
+        }
+        const LynVal *ad = lyn_obj_get(d->anns, "Admin"), *fl = lyn_obj_get(ad, "fields");
+        for (size_t k = 0; fl && !ep && k < fl->u.o.len; k++) {
+            bool there = takes_all(&d->proto);
+            for (int q = 0; q < d->proto.nparams && !there; q++) there = strcmp(d->proto.params[q].name, fl->u.o.entries[k].key) == 0;
+            if (!there) lyn_src_error(&m->src, (size_t)lyn_obj_get_int(ad, "_pos", 0), "ANNOTATION", "@Admin: fields= describes \"%s\", but %s has no such parameter", fl->u.o.entries[k].key, d->name);
         }
         char rt = type_kind(d->proto.ret);
         if (!init && !rt && strcmp(d->proto.ret, "void") != 0) lyn_src_error(&m->src, pos, "SYNTAX", "%s returns a %s, and that can't be sent. It can return LynVal *, text, bool, a number or nothing", d->name, d->proto.ret);
@@ -766,21 +807,78 @@ static void check_permission(LynModule *m, const LynVal *texts, const char *perm
     lyn_src_error(&m->src, pos, "GUARD", "No role has the permission \"%s\", so nobody gets past this. Give it with lyn_perms_grant_role%s%s%s", perm, near ? ", or did you mean \"" : "", near ? near : "", near ? "\"?" : "");
 }
 
-static void check_permissions(LynProject *pr, LynVal *texts) {
+/* Where markup of a component begins: behind "return" */
+static size_t markup_at(const char *t, size_t s, size_t e) {
+    while (s < e) {
+        size_t j = lyn_c_skip(t, s, e);
+        if (j != s) { s = j; continue; }
+        if (strncmp(t + s, "return", 6) == 0 && !lyn_word_char(t[s + 6]) && (!s || !lyn_word_char(t[s - 1]))) {
+            size_t k = lyn_c_space(t, s + 6, e);
+            if (k < e && t[k] == '(') k = lyn_c_space(t, k + 1, e);
+            if (k < e && t[k] == '<') return s;
+        }
+        s++;
+    }
+    return e;
+}
+
+/* For Access Control: {key, kind, tag, component, file, line} of each place that names a permission ("a|b" is two) */
+static void permission_use(LynVal *into, const LynModule *m, const LynDecl *d, const char *keys, const char *kind, const char *tag, size_t pos) {
+    for (const char *p = keys; *p;) {
+        size_t n = strcspn(p, "|"), b = 0, e = n;
+        while (b < e && p[b] == ' ') b++;
+        while (e > b && p[e - 1] == ' ') e--;
+        if (e > b) {
+            LynVal *o = lyn_obj();
+            lyn_obj_set(o, "key", lyn_strn(p + b, e - b));
+            lyn_obj_set_str(o, "kind", kind);
+            lyn_obj_set_str(o, "tag", tag);
+            lyn_obj_set_str(o, "component", d->name);
+            lyn_obj_set_str(o, "file", m->src.path);
+            lyn_obj_set_int(o, "line", lyn_src_line(&m->src, pos));
+            lyn_arr_push(into, o);
+        }
+        p += p[n] ? n + 1 : n;
+    }
+}
+
+/* <Name ... permission="...">: the tag around pos, "" when there is none */
+static void tag_around(const char *t, size_t from, size_t pos, char *out, size_t cap) {
+    out[0] = '\0';
+    size_t i = pos;
+    while (i > from && !(t[i] == '<' && isalpha((unsigned char)t[i + 1]))) i--;
+    if (t[i] != '<') return;
+    size_t n = 1;
+    while (lyn_word_char(t[i + n]) || t[i + n] == '-' || t[i + n] == '.') n++;
+    snprintf(out, cap, "%.*s", (int)(n - 1 < 80 ? n - 1 : 80), t + i + 1);
+}
+
+static void check_permissions(LynProject *pr, LynVal *texts, LynCompileResult **out) {
     for (int i = 0; i < pr->n; i++) for (int k = 0; k < pr->m[i].nd; k++) if (pr->m[i].d[k].kind == D_FN) texts_of(texts, pr->m[i].src.text, pr->m[i].d[k].body, pr->m[i].d[k].e);
     for (int i = 0; i < pr->n; i++) for (int k = 0; k < pr->m[i].nd; k++) {
         LynModule *m = &pr->m[i];
         LynDecl *d = &m->d[k];
         if (d->kind == D_RAW) continue;
+        LynVal *uses = lyn_obj_get(out[i]->ast, "permissionUses");
         const LynVal *a = lyn_obj_get(d->anns, "Permission");
-        if (a) check_permission(m, texts, lyn_as_str(lyn_arr_get(lyn_obj_get(a, "_args"), 0), ""), (size_t)lyn_obj_get_int(a, "_pos", 0));
+        if (a) {
+            const char *key = lyn_as_str(lyn_arr_get(lyn_obj_get(a, "_args"), 0), "");
+            check_permission(m, texts, key, (size_t)lyn_obj_get_int(a, "_pos", 0));
+            permission_use(uses, m, d, key, d->kind == D_COMP ? "component_attr" : "function_attr", "// @Permission", d->name_at);
+        }
         const char *t = m->src.text;
+        size_t markup = d->kind == D_COMP ? markup_at(t, d->body, d->e) : d->e;
         for (size_t j = d->body; j < d->e; j++) {
             bool call = strncmp(t + j, "is_allowed(\"", 12) == 0 || strncmp(t + j, "isAllowed(\"", 11) == 0, attr = d->kind == D_COMP && strncmp(t + j, "permission=\"", 12) == 0;
             if ((!call && !attr) || lyn_word_char(t[j - 1])) continue;
             size_t s = j + strcspn(t + j, "\"") + 1, q = s + strcspn(t + s, "\"");
-            char *w = lyn_strndup(t + s, q - s);
+            char *w = lyn_strndup(t + s, q - s), tag[96], shown_as[120];
             check_permission(m, texts, w, j);
+            if (attr) {
+                tag_around(t, d->body, j, tag, sizeof(tag));
+                snprintf(shown_as, sizeof(shown_as), "<%s permission>", tag);
+                permission_use(uses, m, d, w, isupper((unsigned char)*tag) ? "jsx_component" : "jsx_tag", shown_as, j);
+            } else permission_use(uses, m, d, w, j > markup ? "jsx_flow" : "component_body", t[j + 2] == '_' ? "is_allowed()" : "isAllowed()", j);
             free(w);
         }
     }
@@ -862,9 +960,8 @@ static void write_wrappers(const LynDecl *d, LynBuf *b) {
         lynbuf_free(&call);
         return;
     }
-    int n = 0, take = 0;
-    for (int i = 0; i < p->nparams; i++) take += type_kind(p->params[i].type) != 'r' && type_kind(p->params[i].type) != 'c';
-    bool raw = take == 1 && strcmp(p->params[p->nparams - 1].name, "args") == 0 && type_kind(p->params[p->nparams - 1].type) == 'v';
+    int n = 0;
+    bool raw = takes_all(p);
     for (int i = 0; i < p->nparams; i++) {
         char k = type_kind(p->params[i].type);
         if (i) lynbuf_putc(&call, ',');
@@ -893,12 +990,10 @@ static void write_wrappers(const LynDecl *d, LynBuf *b) {
 
 static LynVal *params_of(const LynProto *p) {
     LynVal *out = lyn_arr();
-    int take = 0;
-    for (int i = 0; i < p->nparams; i++) take += type_kind(p->params[i].type) != 'r' && type_kind(p->params[i].type) != 'c';
+    if (takes_all(p)) return out;
     for (int i = 0; i < p->nparams; i++) {
         char k = type_kind(p->params[i].type);
         if (k == 'r' || k == 'c' || k == 'a') continue;
-        if (take == 1 && k == 'v' && strcmp(p->params[i].name, "args") == 0) break; /* takes whatever comes */
         LynVal *o = lyn_obj();
         const char *t = p->params[i].type;
         lyn_obj_set_str(o, "name", p->params[i].name);
@@ -922,6 +1017,7 @@ static LynVal *base_of(const LynModule *m, const LynDecl *d) {
     lyn_obj_set_str(o, "sym", d->cname);
     lyn_obj_set_str(o, "file", m->src.path);
     lyn_obj_set_int(o, "line", lyn_src_line(&m->src, d->name_at));
+    lyn_obj_set_str(o, "doc", d->doc);
     lyn_obj_set(o, "annotations", anns);
     return o;
 }
@@ -973,6 +1069,7 @@ static void describe_fn(const LynModule *m, const LynDecl *d, LynVal *ast) {
         lyn_obj_set_bool(o, "browser", d->guarded && d->called);
         lyn_obj_set(o, "signature", signature_of(&d->proto));
         lyn_obj_set(o, "params", lyn_clone(params));
+        lyn_obj_set_bool(o, "takesAll", takes_all(&d->proto));
         lyn_arr_push(lyn_obj_get(ast, "functions"), o);
     }
     if (ad) {
@@ -984,7 +1081,7 @@ static void describe_fn(const LynModule *m, const LynDecl *d, LynVal *ast) {
         lyn_obj_set_str(o, "group", lyn_obj_get_str(ad, "group", "General"));
         lyn_obj_set_str(o, "label", title);
         lyn_obj_set_str(o, "title", title);
-        lyn_obj_set_str(o, "description", lyn_obj_get_str(ad, "description", ""));
+        lyn_obj_set_str(o, "description", lyn_obj_get_str(ad, "description", d->doc));
         lyn_obj_set_str(o, "renderer", type);
         lyn_obj_set_str(o, "type", type);
         lyn_obj_set_str(o, "icon", lyn_obj_get_str(ad, "icon", ""));
@@ -1050,7 +1147,7 @@ static LynCompileResult **compile_all(const char *root, const char *const *paths
     static const char *const SDK[] = {"lyn_val", "lyn_core", "lyn_crypto", "lyn_db", "lyn_auth", "lyn_html", "lyn_batteries", "lyn_eval", "lyn_runtime", NULL};
     for (int i = 0; SDK[i]; i++) { snprintf(path, sizeof(path), "src/%s.h", SDK[i]); read_header(&pr, path, true); }
     std_protos(&pr);
-    static const char *const LISTS[] = {"components", "functions", "endpoints", "inits", "jobs", "scheduled", "permissions", "admin", NULL};
+    static const char *const LISTS[] = {"components", "functions", "endpoints", "inits", "jobs", "scheduled", "permissions", "permissionUses", "admin", NULL};
     for (size_t i = 0; i < n; i++) {
         LynModule *m = &pr.m[i];
         out[i] = (LynCompileResult *)calloc(1, sizeof(LynCompileResult));
@@ -1074,7 +1171,7 @@ static LynCompileResult **compile_all(const char *root, const char *const *paths
     if (!alone) {
         LynVal *said = lyn_obj();
         for (size_t i = 0; i < nh; i++) { char *t = lyn_read_file_alloc(helpers[i], NULL); if (t) texts_of(said, t, 0, strlen(t)); free(t); }
-        check_permissions(&pr, said);
+        check_permissions(&pr, said, out);
         lyn_free(said);
     }
     /* components first: they say which functions the browser calls */
