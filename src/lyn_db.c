@@ -152,7 +152,21 @@ static double now_s(void) {
     return (double)t.tv_sec + (double)(t.tv_nsec / 1000000) / 1000.0;
 }
 
+/* A text, or the start of one that is too long to be kept */
+static LynVal *start_of(const char *s, size_t len, size_t most) {
+    if (len <= most) return lyn_strn(s, len);
+    while (most > 0 && ((unsigned char)s[most] & 0xC0) == 0x80) most--; /* whole characters */
+    LynBuf b;
+    lynbuf_init(&b);
+    lynbuf_append(&b, s, most);
+    lynbuf_puts(&b, "\xE2\x80\xA6");
+    LynVal *v = lyn_strn(b.data, b.len);
+    lynbuf_free(&b);
+    return v;
+}
+
 /* Studio's profiler: the last statements, with their values and how many rows they gave or changed */
+enum { SQL_KEPT = 20000, VALUE_KEPT = 2000 };
 static void record_query(LynDb *db, const char *sql, const LynVal *params, int64_t rows, double elapsed_ms) {
     if (!db->log_queries || !db->query_log) return;
     LynVal *all = db->query_log;
@@ -162,8 +176,15 @@ static void record_query(LynDb *db, const char *sql, const LynVal *params, int64
         memmove(all->u.a.items, all->u.a.items + 200, all->u.a.len * sizeof(LynVal *));
     }
     LynVal *entry = lyn_obj();
-    lyn_obj_set_str(entry, "sql", sql);
-    lyn_obj_set(entry, "bindings", params && params->type == LYN_ARR ? lyn_clone(params) : lyn_arr());
+    LynVal *values = lyn_arr();
+    for (size_t i = 0; params && params->type == LYN_ARR && i < params->u.a.len; i++) {
+        const LynVal *v = params->u.a.items[i];
+        lyn_arr_push(values, v && v->type == LYN_STR ? start_of(v->u.s.ptr, v->u.s.len, VALUE_KEPT) : lyn_clone(v));
+    }
+    size_t len = strlen(sql);
+    lyn_obj_set(entry, "sql", start_of(sql, len, SQL_KEPT));
+    lyn_obj_set_bool(entry, "cut", len > SQL_KEPT); /* what its values are for isn't known then */
+    lyn_obj_set(entry, "bindings", values);
     lyn_obj_set_int(entry, "rows", rows);
     lyn_obj_set_double(entry, "ms", elapsed_ms);
     lyn_obj_set_double(entry, "time", now_s());

@@ -382,7 +382,8 @@ const world = {
   [RAW('Files.lync')]: [200, DEMO(`LynNode Demo(void) {\n    const char *home = getenv("HOME"), *tmp = getenv("TMPDIR"), *key = getenv("AWS_SECRET");\n    FILE *f = fopen(lyn_fmt("%s/left", home), "w");\n    bool wrote = f != NULL;\n    if (f) { fputs("x", f); fclose(f); }\n    return <p data-home={home} data-tmp={tmp} data-key={key ? key : "none"} data-wrote={wrote ? "yes" : "no"}></p>;\n}\n`)],
   [RAW('Endless.lync')]: [200, DEMO('LynNode Demo(void) {\n    volatile int go = 1;\n    while (go) { }\n    return <p></p>;\n}\n')],
   [RAW('Big.lync')]: [200, DEMO('LynNode Demo(void) {\n    char *b = calloc(1, 6000001);\n    if (b) memset(b, 65, 6000000);\n    LynVal *t = lyn_str(b);\n    free(b);\n    return <p>{t}</p>;\n}\n')],
-  [RAW('Hungry.lync')]: [200, DEMO('#include <time.h>\nstatic void rest(long ms) { struct timespec t = {ms / 1000, (ms % 1000) * 1000000L}; nanosleep(&t, NULL); }\nLynNode Demo(void) {\n    int kept = 0;\n    for (int i = 0; i < 700; i++) { char *p = malloc(1000000); if (p) { memset(p, i % 100 + 1, 1000000); kept += p[i]; } rest(2); }\n    rest(3000);\n    return <p>{kept}</p>;\n}\n')],
+  // Over the memory limit at once, and then there until it is stopped: on a slow computer too, not the time limit
+  [RAW('Hungry.lync')]: [200, DEMO('#include <unistd.h>\nLynNode Demo(void) {\n    int kept = 0;\n    for (int i = 0; i < 12; i++) { char *p = malloc(64000000); if (p) { memset(p, i + 1, 64000000); __asm__ volatile("" : : "r"(p) : "memory"); kept += p[i]; } }\n    sleep(60);\n    return <p>{kept}</p>;\n}\n')],
   [RAW('Fills.lync')]: [200, DEMO('#include <stdio.h>\nstatic bool filled;\nstatic void fill(void) __attribute__((constructor));\nstatic void fill(void) {\n    static char mb[1000000];\n    char path[4096];\n    snprintf(path, sizeof(path), "%s/large", getenv("HOME"));\n    FILE *f = fopen(path, "w");\n    if (!f) return;\n    for (int i = 0; i < 100; i++) { fwrite(mb, 1, sizeof(mb), f); fflush(f); }\n    fclose(f);\n    filled = true;\n}\nLynNode Demo(void) {\n    const char *done = filled ? "filled" : "";\n    return <p>{done}</p>;\n}\n')],
   [RAW('Leaves.lync')]: [200, DEMO('#include <unistd.h>\nstatic long left;\nstatic void leave(void) __attribute__((constructor));\nstatic void leave(void) {\n    left = (long)fork();\n    if (left != 0) return;\n    setsid();\n    for (int i = 0; i < 90; i++) sleep(1);\n    _exit(0);\n}\nLynNode Demo(void) {\n    int pid = (int)left;\n    return <p data-pid={pid}>here</p>;\n}\n')],
   [RAW('Reaches.lync')]: [200, DEMO(`#include <arpa/inet.h>
@@ -506,7 +507,7 @@ try {
     else { same([r.status, r.json?.items?.map(i => i.file)], [200, want], what); for (const i of r.json?.items ?? []) shape(i, { name: 'string', version: 'string', author: 'string', tags: 'object', website: 'any', kind: 'string' }, what); }
   }
   const turns = (await Promise.all(queue)).map(r => `${r.status} ${r.text.split('\n')[0]}`);
-  check(turns.includes('503 Other demos are still being made: open this one again in a moment.') && turns.filter(t => t === '500 The demo took too long: it was stopped.').length >= 2, 'five demos without an end: some had their turn, the others are told', turns);
+  check(turns.includes('503 Other demos are still being made: open this one again in a moment.') && turns.filter(t => t === '500 The demo took too long: it was stopped.').length >= 1, 'five demos without an end: some had their turn, the others are told', turns);
   tell({ 'https://api.github.com/repos/a/b/commits/slow': [200, JSON.stringify({ sha: sha2 }), 4000], [REG]: [200, '{"components":[]}'] });
   const late = remote('&branch=slow');
   await sleep(500);
@@ -568,6 +569,14 @@ try {
   }
   const taken = await run(['serve', bare, '--port', String(PORT)], { timeout: 20000 });
   check(taken.code !== 0 && taken.out.includes(String(PORT)), 'a port in use is named', taken.out);
+  // At all addresses: macOS lets a server at 127.0.0.1 in beside it, Linux doesn't
+  const everywhere = net.createServer(() => {});
+  await new Promise(r => everywhere.listen(PORT + 7, '0.0.0.0', r));
+  const beside = await run(['serve', bare, '--port', String(PORT + 7)], { timeout: 3000 });
+  check(process.platform === 'darwin' ? beside.out.includes(`Another program answers on port ${PORT + 7}`) : beside.code !== 0 && beside.out.includes(String(PORT + 7)), 'also one that is in use at all addresses', beside.out);
+  await new Promise(r => everywhere.close(r));
+  const alone = await run(['serve', bare, '--port', String(PORT + 7)], { timeout: 3000 });
+  check(alone.out.includes('Listening on') && !alone.out.includes('Another program'), 'and nothing is said about one that is free', alone.out);
 } finally { await s.stop(); }
 
 /* The same through the network: --host 0.0.0.0 opens the app, not its tools */

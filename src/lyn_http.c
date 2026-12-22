@@ -2,6 +2,7 @@
 #define _DEFAULT_SOURCE /* realpath, in glibc */
 #define _POSIX_C_SOURCE 200809L
 #include "lyn_http.h"
+#include "lyn_activity.h"
 #include "lyn_core.h"
 
 #include "lyn_crypto.h"
@@ -1066,6 +1067,19 @@ static void forget(LynVal *v, const LynVal *found) {
     v->u.s.len = strlen(t);
 }
 
+/* The texts in an answer without what a message must not say, such as the password of an address. *left: how much of them is
+ * looked at, more than what is shown */
+static void mask_texts(const LynApp *app, LynVal *v, size_t *left) {
+    if (v && v->type == LYN_ARR) for (size_t i = 0; i < v->u.a.len && *left; i++) mask_texts(app, v->u.a.items[i], left);
+    if (v && v->type == LYN_OBJ) for (size_t i = 0; i < v->u.o.len && *left; i++) mask_texts(app, v->u.o.entries[i].val, left);
+    if (!v || v->type != LYN_STR) return;
+    char *t = lyn_mask_secrets(&app->env, v->u.s.ptr);
+    *left -= v->u.s.len + 8 < *left ? v->u.s.len + 8 : *left;
+    free(v->u.s.ptr);
+    v->u.s.ptr = t;
+    v->u.s.len = strlen(t);
+}
+
 static void hide_secret_args(const LynApp *app, LynVal *body, LynVal *found) {
     LynVal *calls = body && body->type == LYN_ARR ? body : lyn_obj_get(body, "batch"); /* (a list isn't answered, but shown) */
     for (size_t i = 0; i < lyn_arr_len(calls); i++) hide_secret_args(app, lyn_arr_get(calls, i), found);
@@ -1244,6 +1258,8 @@ static LynVal *profile_entry(LynApp *app, LynReqCtx *rc, size_t q_start) {
         if (strcmp(lyn_as_str(shown, ""), HIDDEN) == 0) remember_header(lyn_as_str(in->u.o.entries[i].val, ""), found);
         lyn_obj_set(hdrs, name, shown);
     }
+    size_t most = 64 * 1024;
+    mask_texts(app, hdrs, &most);
     lyn_obj_set(e, "headers", hdrs);
 
     LynVal *ctx = lyn_obj(), *user = lyn_null();
@@ -1273,7 +1289,7 @@ static LynVal *profile_entry(LynApp *app, LynReqCtx *rc, size_t q_start) {
             LynVal *o = lyn_obj(), *b = lyn_clone(lyn_obj_get(q, "bindings"));
             const char *sql = lyn_obj_get_str(q, "sql", "");
             /* which value goes where isn't known: a statement about a secret shows none */
-            if (sql_is_secret(sql) || lyn_db_fills_a_secret(app->db, sql)) for (size_t k = 0; k < lyn_arr_len(b); k++) { lyn_free(b->u.a.items[k]); b->u.a.items[k] = lyn_str(HIDDEN); }
+            if (lyn_obj_get_bool(q, "cut", false) || sql_is_secret(sql) || lyn_db_fills_a_secret(app->db, sql)) for (size_t k = 0; k < lyn_arr_len(b); k++) { lyn_free(b->u.a.items[k]); b->u.a.items[k] = lyn_str(HIDDEN); }
             double ms = lyn_obj_get_double(q, "ms", 0.0);
             lyn_obj_set_str(o, "connection", "default");
             lyn_obj_set_str(o, "sql", sql);
@@ -1320,9 +1336,15 @@ static void profile_done(LynApp *app, LynVal *e, const LynHttpResponse *resp, do
     const char *err = resp->status >= 400 ? lyn_obj_get_str(parsed, "error", NULL) : NULL;
     if (!lyn_obj_has(e, "error")) lyn_obj_set(e, "error", err ? lyn_str(err) : resp->status >= 500 ? lyn_str("HTTP error 500") : lyn_null());
     char *shown = NULL;
-    if (parsed) { hide_secrets(parsed, found); shown = lyn_json_stringify(parsed); } /* also what an answer calls a token */
+    if (parsed) { /* also what an answer calls a token */
+        hide_secrets(parsed, found);
+        size_t most = 64 * 1024;
+        mask_texts(app, parsed, &most);
+        shown = lyn_json_stringify(parsed);
+    }
     /* the secrets go before the cut, which could leave half of one */
     else if (text && !json && resp->body) shown = without_secrets(resp->body, resp->body_len < 256 * 1024 ? resp->body_len : 256 * 1024, found);
+    if (shown && !json && strncmp(resp->ctype, "text/plain", 10) == 0) { char *t = lyn_mask_secrets(&app->env, shown); free(shown); shown = t; } /* (in HTML and CSS a : and an @ are something else) */
     const char *body = shown;
     size_t n = body ? strlen(shown) : 0;
     if (n) {

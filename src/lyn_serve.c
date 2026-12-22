@@ -159,8 +159,10 @@ int lyn_serve(const char *root_dir, const char *host, int port) {
     char dir[PATH_MAX], err[256], why[96];
     int actual = 0, alive[2];
     if (!realpath(root_dir, dir)) { fprintf(stderr, "There is no folder %s\n", root_dir); return 1; }
+    bool shared = lyn_server_port_is_shared(host, port);
     int fd = lyn_server_listen(host, port, &actual, err, sizeof(err));
     if (fd < 0) { fprintf(stderr, "%s\n", err); return 1; }
+    if (shared) fprintf(stderr, "Another program answers on port %d at this computer's other addresses. Use --port to have one of your own\n", port);
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = on_stop;

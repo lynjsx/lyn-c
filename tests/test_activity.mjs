@@ -51,7 +51,7 @@ void crashes(void) { abort(); }
 // @Scheduled("0 0 1 1 *")
 void slow(void) { note("slow"); usleep(1200000); }
 // @Scheduled("0 0 1 1 *")
-void longer(void) { usleep(4500000); note("longer"); }
+void longer(void) { usleep(7000000); note("longer"); }
 // @Scheduled("0 0 1 1 *")
 void who(void) { LynVal *user = auth_user(); note(lyn_fmt("who: %s, %d", user ? "somebody" : "nobody", (int)lyn_arr_len(req_body()))); }
 // @Scheduled("0 0 1 1 *")
@@ -116,6 +116,23 @@ LynVal *api_huge(void) {
 LynVal *api_socket(void) { return lyn_bool(socket(AF_INET, SOCK_STREAM, 0) >= 0); } // the app's own, which nobody closes for a program that it starts
 // @Endpoint("POST", "/api/fails")
 void api_fails(void) { lyn_throw(500, "${ADDRESS} password=hunter2 ${TOKEN}"); }
+// @Endpoint("GET", "/api/tells")
+LynVal *api_tells(void) {
+    return lyn_json("{\\"up\\": [\\"${ADDRESS}\\", {\\"q\\": \\"password='x\\"}], \\"to\\": \\"ann@x.example\\"}");
+}
+// @Endpoint("GET", "/api/says")
+void api_says(void) { Page_raw(200, "text/plain", "at ${ADDRESS}", strlen("at ${ADDRESS}")); }
+// @Endpoint("GET", "/api/long")
+void api_long(void) {
+    static char q[70000];
+    memset(q, 0, sizeof(q));
+    strcpy(q, "SELECT ?  AS a, '"); // (an odd number of bytes: the cut is inside a character)
+    while (strlen(q) < 60000) strcat(q, "\\xc3\\xa9\\xc3\\xa9\\xc3\\xa9\\xc3\\xa9\\xc3\\xa9\\xc3\\xa9\\xc3\\xa9\\xc3\\xa9");
+    strcat(q, "' AS b");
+    db_query(q, lyn_arr1(lyn_str("hunter2")));
+    q[5001] = 0;
+    db_query("SELECT ? AS a", lyn_arr1(lyn_str(q)));
+}
 // @Endpoint("POST", "/api/bytes")
 void api_bytes(void) {
     char b[256];
@@ -297,17 +314,16 @@ try {
   r = (await post('schedules/run', { id: gone })).json;
   check(r.status === 'failed' && r.error && r.ok === false, 'one without a function fails', JSON.stringify(r));
   // Longer than the answer waits
-  const before = Date.now();
+  const { id } = await task('longer'), other = await serve(dir, PORT + 5, { env: { LYN_JOBS: 'off' } }), before = Date.now();
   r = await go('longer');
-  same([r, Date.now() - before < 4400], [{ ok: true, status: 'running', durationMs: null, error: null }, true], 'a long one goes on after the answer');
+  same([r, Date.now() - before < 6900], [{ ok: true, status: 'running', durationMs: null, error: null }, true], 'a long one goes on after the answer');
   same([(await task('longer')).running, (await go('longer')).status], [true, 'skipped'], 'and is still running');
-  const id = (await task('longer')).id, other = await serve(dir, PORT + 5, { env: { LYN_JOBS: 'off' } });
   const there = await ask(other, S + 'schedules/run', { method: 'POST', headers: X, body: JSON.stringify({ id }) });
   same([there.json.ok, there.json.status, there.json.error], [false, 'skipped', 'Not run: it is still running'], 'another server of the app doesn\'t run it meanwhile either');
   await other.stop();
   await until('it ends', async () => { const t = await task('longer'); return t.lastRun && !t.running; });
   last = await task('longer');
-  same([last.running, last.lastRun.status, last.lastRun.durationMs > 4400, await effects('longer')], [false, 'ran', true, '1'], 'its result is in the list later');
+  same([last.running, last.lastRun.status, last.lastRun.durationMs > 6900, await effects('longer')], [false, 'ran', true, '1'], 'its result is in the list later');
   // Files
   same([mode(studio(dir)), mode(studio(dir, 'runs')), mode(studio(dir, 'locks'))], ['700', '700', '700'], 'the folders are private');
   same(all(studio(dir)).filter(f => fs.statSync(f).isFile() && mode(f) !== '600'), [], 'and so is each file');
@@ -387,6 +403,13 @@ try {
 
   await call('/api/fails');
   same((await get('profiler')).json.entries.find(e => e.path === '/api/fails').error, why, 'nor does the profiler');
+  const entry = async url => { await ask(s, url, { headers: { 'X-From': ADDRESS } }); return (await get('profiler')).json.entries.find(e => e.path === url); };
+  let seen = await entry('/api/tells');
+  same([JSON.parse(seen.response.preview), Object.entries(seen.headers).find(([k]) => /^x-from$/i.test(k))[1]],
+    [{ up: [`redis://${HIDDEN}@10.0.0.9:6379`, { q: `password=${HIDDEN}` }], to: 'ann@x.example' }, `redis://${HIDDEN}@10.0.0.9:6379`], 'nor do the answer and the headers of the request, and JSON stays JSON');
+  same((await entry('/api/says')).response.preview, `at redis://${HIDDEN}@10.0.0.9:6379`, 'nor an answer that is text');
+  seen = (await entry('/api/long')).queries;
+  same(seen.map(q => [q.sql.length < 20001, q.sql.endsWith('é…'), q.bindings[0].length < 100 ? q.bindings[0] : q.bindings[0].length]), [[true, true, '[REDACTED]'], [true, false, 1009]], 'of a long statement and a long value the start is kept, and no value of a statement that isn\'t kept whole');
   await call('/api/bytes');
   await post('queue/work', {});
   r = await get('queue');
@@ -396,7 +419,7 @@ try {
   // -------------------------------------------------------------------------------------------------------------------
   // No way to another site by a redirect with an address from outside
   // -------------------------------------------------------------------------------------------------------------------
-  for (const to of ['//other.example', '/\t/other.example', '/\n/other.example', '/\r\n/other.example', '/\\other.example', '\\\\other.example', '/\t\\other.example', '\t//other.example', ' //other.example', 'http:/other.example', 'http:other.example',
+  for (const to of ['//other.example', '\x01//other.example', '\x1f/\\other.example', '/\x01/other.example', '/\t/other.example', '/\n/other.example', '/\r\n/other.example', '/\\other.example', '\\\\other.example', '/\t\\other.example', '\t//other.example', ' //other.example', 'http:/other.example', 'http:other.example',
     'https://other.example', 'other.example', 'javascript:alert(1)', '/\0/other.example', '/x\r\nLocation: https://other.example']) {
     const { headers } = await ask(s, `/away?to=${encodeURIComponent(to)}`), where = headers.location;
     check(where === undefined || new URL(where, 'http://this.example/away').origin === 'http://this.example', `a redirect to ${JSON.stringify(to)} stays here`, where);
@@ -457,6 +480,10 @@ await run(['-batch', path.join(dir, 'database/app.sqlite'), '.timeout 5000', '.d
 s = await serve(dir, PORT);
 try {
   same((await get('db/tables')).json.tables.find(t => t.name === 'ghost').error, `no such module: ${HIDDEN}`, 'a table that can\'t be read says why, without the secret in it');
+  await run(['-batch', path.join(dir, 'database/app.sqlite'), '.timeout 5000', '.dbconfig defensive off',
+    "PRAGMA writable_schema = ON; INSERT INTO sqlite_master (type, name, tbl_name, rootpage, sql) VALUES ('table', 'half', 'half', 0, 'CREATE TABLE half (');", 'PRAGMA schema_version = 4242;'], { bin: 'sqlite3' });
+  const broken = await get('db/tables');
+  same([broken.status, /malformed database schema/.test(broken.json.error)], [500, true], 'a database that can\'t be read isn\'t an empty one');
 } finally { await s.stop(); }
 
 // ---------------------------------------------------------------------------------------------------------------------

@@ -500,6 +500,11 @@ static void api_db_tables(LynApp *app, LynHttpResponse *resp) {
         return;
     }
     LynVal *names = lyn_db_tables(app->db), *tables = lyn_arr();
+    if (!lyn_arr_len(names) && app->db->last_err[0]) { /* not an empty database: one that can't be read */
+        fail(app, resp, 500, app->db->last_err);
+        lyn_free(names); lyn_free(tables); lyn_free(o);
+        return;
+    }
     for (size_t i = 0; i < lyn_arr_len(names); i++) {
         const char *t = lyn_as_str(lyn_arr_get(names, i), "");
         LynVal *tb = lyn_obj();

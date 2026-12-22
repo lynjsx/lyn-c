@@ -572,6 +572,25 @@ static void *accept_loop(void *arg) {
 
 /* ---------------- Start and stop ---------------- */
 
+bool lyn_server_port_is_shared(const char *host, int port) {
+#if defined(__APPLE__)
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)port);
+    if (port <= 0 || (host && strcmp(host, "0.0.0.0") == 0)) return false;
+    int fd = socket(AF_INET, SOCK_STREAM, 0), yes = 1;
+    if (fd < 0) return false;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    bool taken = bind(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0 && errno == EADDRINUSE;
+    close(fd);
+    return taken;
+#else
+    (void)host; (void)port;
+    return false; /* listening fails there */
+#endif
+}
+
 int lyn_server_listen(const char *host, int port, int *actual_port_out, char *err, size_t err_cap) {
     struct sockaddr_in sa;
     memset(&sa, 0, sizeof(sa));
