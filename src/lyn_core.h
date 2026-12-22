@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-#define LYN_C_VERSION "lync 0.3.0"
+#define LYN_C_VERSION "lync 0.3.1"
 
 /* Recursive runtime lock guarding request execution / hot-reload shutdown */
 void lyn_rt_lock(void);
