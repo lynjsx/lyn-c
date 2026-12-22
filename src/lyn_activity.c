@@ -98,6 +98,24 @@ static size_t password_at(const char *p, size_t *before) {
     return 0;
 }
 
+/* A word without what an address in it has before its last @ (S3cr/et@1 is a password somebody has): redis://app:secret@host,
+ * and app:secret@host, as many clients are given it. ann@x.example has no password and stays. */
+static void without_password(LynBuf *out, const char *w, size_t len) {
+    size_t at = len, from = len;
+    while (at > 0 && w[at - 1] != '@') at--;
+    if (!at--) { lynbuf_append(out, w, len); return; }
+    for (size_t i = 0; i + 3 <= at && from == len; i++) if (memcmp(w + i, "://", 3) == 0) from = i + 3;
+    /* else from the user before the first colon with something behind it, which isn't the one of {"to":"ann@x.example"} */
+    for (size_t i = 0; i < at && from == len; i++) {
+        if (w[i] != ':' || i + 1 == at || (i > 0 && w[i - 1] == '"' && w[i + 1] == '"')) continue;
+        for (from = i; from > 0 && !strchr("\"'`(<[{=,;", w[from - 1]);) from--;
+    }
+    if (from == len) { lynbuf_append(out, w, len); return; }
+    lynbuf_append(out, w, from);
+    lynbuf_puts(out, MASK);
+    lynbuf_append(out, w + at, len - at);
+}
+
 char *lyn_mask_secrets(const LynEnv *env, const char *text) {
     char *t = start_of(text ? text : "", text ? strlen(text) : 0, SIZE_MAX - 8, NULL);
     LynVal *secrets = lyn_arr();
@@ -119,12 +137,11 @@ char *lyn_mask_secrets(const LynEnv *env, const char *text) {
     lyn_free(secrets);
     lynbuf_init(&b);
     for (const char *p = a.data ? a.data : ""; *p;) {
-        if (strncmp(p, "://", 3) != 0) { lynbuf_putc(&b, *p++); continue; }
-        lynbuf_puts(&b, "://");
-        p += 3;
-        const char *at = NULL;
-        for (const char *q = p; *q && !isspace((unsigned char)*q); q++) if (*q == '@') at = q;
-        if (at) { lynbuf_puts(&b, MASK); p = at; }
+        if (isspace((unsigned char)*p)) { lynbuf_putc(&b, *p++); continue; }
+        size_t len = 0;
+        while (p[len] && !isspace((unsigned char)p[len])) len++;
+        without_password(&b, p, len);
+        p += len;
     }
     lynbuf_free(&a);
     lynbuf_init(&c);

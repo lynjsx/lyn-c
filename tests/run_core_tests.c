@@ -168,6 +168,19 @@ int main(void) {
     CHECK(lyn_perms_can(perms, "10", "posts.edit"), "RBAC wildcard grant");
     CHECK(!lyn_perms_can(perms, "10", "posts.delete"), "RBAC explicit deny overrides wildcard");
     CHECK(lyn_perms_can(perms, "10", "admin.all|posts.edit"), "RBAC OR expression");
+    /* Rows of a role or a group that isn't there (written by hand, or by an earlier version) give nobody a permission */
+    static const char *const LOOSE[] = {
+        "INSERT INTO lyn_role_permissions (role_name, permission_name) VALUES ('ghost', '*')", "INSERT INTO lyn_user_roles VALUES ('11', 'ghost')",
+        "INSERT INTO lyn_rbac_group_roles VALUES (77, 'editor')", "INSERT INTO lyn_rbac_group_members VALUES (77, '12')",
+        "INSERT INTO lyn_rbac_groups (id, name, slug) VALUES (5, 'Desk', 'desk')", "INSERT INTO lyn_rbac_group_roles VALUES (5, 'editor')",
+        "INSERT INTO lyn_rbac_group_members VALUES (5, '13')", NULL};
+    for (int i = 0; LOOSE[i]; i++) CHECK(lyn_db_exec(db, LOOSE[i], NULL) >= 0, LOOSE[i]);
+    CHECK(!lyn_perms_can(perms, "11", "posts.edit"), "A role that isn't there gives nothing");
+    CHECK(!lyn_perms_can(perms, "12", "posts.edit"), "Nor does a group that isn't");
+    CHECK(lyn_perms_can(perms, "13", "posts.edit") && !lyn_perms_can(perms, "13", "posts.delete"), "One that is does");
+    LynVal *none = lyn_perms_effective_set(perms, "12"), *ghosts = lyn_perms_effective_set(perms, "11");
+    CHECK(lyn_arr_len(none) == 0 && lyn_arr_len(ghosts) == 0, "The lists say so too");
+    lyn_free(none); lyn_free(ghosts);
     lyn_perms_free(perms);
 
     /* 5. Batteries: CSV formula injection (H-30), Queue leases (H-20), Live deny-by-default (H-19), Cron, SSRF (H-32) */
@@ -398,10 +411,31 @@ int main(void) {
             {"password='never closed", "password=" M},
             {"a+b/c d", M}, {"[a+b/c d and more]", "[" M "]"}, {"q=a%2Bb%2Fc%20d.", "q=" M "."},
             {"123 of Little Shop", "123 of Little Shop"},
+            /* without a scheme, as many clients are given it */
+            {"dial app:S3cr/et@1@cache.internal: refused", "dial " M "@cache.internal: refused"},
+            {"(app:S3cr/et@1@cache.internal:6379/0)", "(" M "@cache.internal:6379/0)"},
+            {"dsn=app:S3cr@db/shop,next", "dsn=" M "@db/shop,next"},
+            {"for ':S3cr@cache'\tand `u:p@h`", "for '" M "@cache'\tand `" M "@h`"},
+            {"jdbc:mysql://u:p@h", "jdbc:mysql://" M "@h"},
+            {"{\"dsn\":\"app:S3cr@db\",\"to\":\"x\"}", "{\"dsn\":\"" M "@db\",\"to\":\"x\"}"},
+            {"{\"to\":\"ann@x.example\"}", "{\"to\":\"ann@x.example\"}"},
+            {"to: ann@x.example, npm:@scope/x, @1:2, 12:30 @ home, a:b", "to: ann@x.example, npm:@scope/x, @1:2, 12:30 @ home, a:b"},
             {"\xC3( \xFF caf\xC3\xA9", "\xEF\xBF\xBD( \xEF\xBF\xBD caf\xC3\xA9"},
         };
         for (size_t i = 0; i < sizeof(T) / sizeof(*T); i++) CHECK(masks(&env, T[i][0], T[i][1]), "What is masked");
         CHECK(masks(NULL, "a+b/c d", "a+b/c d") && masks(&env, NULL, ""), "Without an app, and without a text");
+        /* Long words take no time */
+        static const char *const ODD[][2] = {{"a:", ""}, {"a-", "@"}, {"\":\"", "@"}, {"@", ""}, {"://", "@"}};
+        clock_t t0 = clock();
+        for (size_t i = 0; i < sizeof(ODD) / sizeof(*ODD); i++) {
+            LynBuf w;
+            lynbuf_init(&w);
+            while (w.len < 60000) lynbuf_puts(&w, ODD[i][0]);
+            lynbuf_puts(&w, ODD[i][1]);
+            free(lyn_mask_message(&env, w.data));
+            lynbuf_free(&w);
+        }
+        CHECK(clock() - t0 < 2 * CLOCKS_PER_SEC, "Long words are masked in no time");
         LynBuf b;
         lynbuf_init(&b);
         for (int i = 0; i < 1000; i++) lynbuf_puts(&b, "\xC3\xA9");

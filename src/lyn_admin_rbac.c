@@ -3,6 +3,7 @@
  * would be a way to become one. */
 #define _POSIX_C_SOURCE 200809L
 #include "lyn_admin.h"
+#include "lyn_activity.h"
 #include "lyn_core.h"
 #include "lyn_devtools.h"
 
@@ -196,7 +197,7 @@ static LynVal *roles(LynDb *db) {
     LynVal *out = lyn_arr();
     LynVal *r = rows(db, "SELECT rowid AS id, name, label, description, system FROM lyn_roles ORDER BY name", "");
     LynVal *p = rows(db, "SELECT role_name, permission_name, effect FROM lyn_role_permissions ORDER BY permission_name", "");
-    LynVal *g = rows(db, "SELECT role_name, group_id FROM lyn_rbac_group_roles ORDER BY group_id", "");
+    LynVal *g = rows(db, "SELECT role_name, group_id FROM lyn_rbac_group_roles WHERE group_id IN (SELECT id FROM lyn_rbac_groups) ORDER BY group_id", "");
     for (size_t i = 0; i < lyn_arr_len(r); i++) {
         const LynVal *x = lyn_arr_get(r, i);
         const char *slug = lyn_obj_get_str(x, "name", ""), *label = lyn_obj_get_str(x, "label", "");
@@ -384,7 +385,9 @@ static bool finish(LynApp *app, bool ok, LynHttpResponse *resp) {
     char msg[600];
     snprintf(msg, sizeof(msg), "Nothing was saved%s%s", lyn_env_is_prod(&app->env) ? "" : ": ", lyn_env_is_prod(&app->env) ? "" : app->perms->db->last_err);
     lyn_db_rollback(app->perms->db);
-    lyn_admin_fail(resp, 500, msg);
+    char *m = lyn_mask_message(&app->env, msg);
+    lyn_admin_fail(resp, 500, m);
+    free(m);
     return false;
 }
 

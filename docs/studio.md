@@ -32,10 +32,11 @@ A setting whose name has `secret`, `pass`, `token`, `key`, `private`, `credentia
 (`sk_l••••••••3f9a`; under 8 characters, nothing of it). **Unmask** shows the whole value and **Copy** copies it: both ask
 `POST /_lyn/studio/api/env/reveal`, which gives only what the `.env` file sets, not the process environment.
 
-A column that is called a password, a token, a secret or an API key shows `[hidden]` instead of its value, in the tables and
-in the SQL runner. Messages of errors lose the passwords in addresses (`redis://•••@host`), what follows `password=`, and the values
-of the secret settings. The profiler hides passwords, tokens and cookies, also in addresses (`?token=...`, and the path where the
-route calls it one: `/reset/{token}`), and the values of queries that write them. The cache tab lists keys, never values.
+A column that is called a password, a token, a secret or an API key shows `[hidden]` instead of its value, in the tables and in
+the SQL runner. Messages of errors, also the Admin Console's, lose the user and password in addresses (`redis://•••@host`,
+`•••@host`), what follows `password=`, and the values of the secret settings. The profiler hides passwords, tokens and cookies,
+also in addresses (`?token=...`, and the path where the route calls it one: `/reset/{token}`), and the values of queries that
+write them. The cache tab lists keys, never values.
 
 ## Activity
 

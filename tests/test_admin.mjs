@@ -428,4 +428,28 @@ s = await serve(dir, PORT, at(LIVE));
 try {
   same([(await ask(s, '/_lyn/admin')).status, (await get('schema')).status, (await ask(s, '/_lyn/admin')).text.includes('LYN_ADMIN_PASSWORD_HASH')], [403, 403, true], 'on a live site it stays shut, and says what it needs');
 } finally { await s.stop(); }
+
+/* ---------------- everything the app has, and what its functions say when they fail ---------------- */
+const SAYS = 'app:S3cr/et@1@cache.internal is down, password=hunter2, tok-12345678/x', MASKED = '••••••••@cache.internal is down, password=••••••••, ••••••••';
+dir = app('admin-all', { '.env': 'APP_KEY=0123456789abcdef0123456789abcdef\nAPI_TOKEN=tok-12345678/x\n',
+  'ui/pages/index.lync': '#include "lyn.h"\n' + page('Index', '    LynVal *n = state(0);\n    return <button onClick={async () => { n = await count_one(); n = await admin_two(); }}>{n}</button>;')
+    + `// @Public\nLynVal *count_one(void) { return lyn_int(1); }\n// @Public\nLynVal *admin_two(void) { return lyn_int(2); }\n`,
+  'ui/actions.lync': `#include "lyn.h"
+// @Endpoint("GET", "/plain")
+LynVal *plain(void) { return lyn_int(1); }
+// @Endpoint("GET", "/api/admin/down")
+LynVal *down(void) { lyn_throw(503, "${SAYS}"); return NULL; }
+// @Admin(title="Refuses")
+LynVal *refuses(void) { lyn_throw(409, "${SAYS}"); return NULL; }
+// @Admin(title="Is broken")
+LynVal *broken(void) { lyn_throw(500, "${SAYS}"); return NULL; }
+`,
+}, { sources: ['ui'], database: 'database/app.sqlite', admin: { includeAll: true } });
+s = await serve(dir, PORT, at());
+try {
+  const { items } = (await get('schema')).json, found = Object.fromEntries(items.map(i => [i.fn || i.title, i.discovery])), id = t => items.find(i => (i.fn || '').endsWith(t))?.id;
+  same(Object.entries(found).map(([k, v]) => [k.replace(/.*\./, ''), v]).sort(), [['admin_two', 'convention'], ['broken', 'attribute'], ['count_one', 'all'], ['down', 'convention'], ['plain', 'all'], ['refuses', 'attribute']], 'why each is there: "all" is only there because the app asked for everything');
+  for (const [fn, status] of [['down', 503], ['refuses', 409], ['broken', 500]]) { const r = await invoke(id(fn), {}); same([r.status, r.json.ok, r.json.error], [status, false, MASKED], `what "${fn}" says, without secrets`); }
+  same((await invoke('app:S3cr/et@1@host', {})).json.error, "Unknown admin action '••••••••@host'", 'a refusal too');
+} finally { await s.stop(); }
 done('Admin Console');

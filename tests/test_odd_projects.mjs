@@ -86,6 +86,7 @@ check(/The database .*app\.sqlite can't be opened/.test(cant.out), 'a database t
 // Accounts whose table has other columns, a table that can't be read, and names a page can't be called by
 // ---------------------------------------------------------------------------------------------------------------------
 const people = (name, column) => app(name, {
+  '.env': 'APP_KEY=0123456789abcdef0123456789abcdef\nAPI_TOKEN=tok-12345678/x\n',
   'ui/pages/index.lync': INDEX,
   'app/boot.c': `${H}
 void lyn_app_bootstrap(LynApp *app) {
@@ -105,7 +106,7 @@ for (const column of ['full_name', 'username', 'email']) {
     const list = (await studio('impersonation')).json.accounts;
     same(list.map(u => [u.id, u.name, 'password' in u]), [[7, 'ada@example.com', false]], `accounts with ${column} and member_id`);
     const cookie = (await admin('dev-login', { id: 7 })).cookie;
-    same([(await admin('schema', undefined, cookie)).json.user?.name, (await studio('impersonation/start', { id: 7 })).status], ['ada@example.com', 200], 'sign-in and impersonation use that key');
+    same([(await admin('schema', undefined, cookie)).json.user?.name, (await studio('impersonation/start', { id: 7 })).json.currentUser?.id], ['ada@example.com', 7], 'sign-in and impersonation use that key');
     if (column !== 'full_name') continue;
     const dir = path.join(TMP, 'odd-people-full_name'), run_ = q => sql(dir, '.timeout 5000', q);
     /* Roles: all of a change is saved or nothing, and a role that the app gave directly is named so */
@@ -115,6 +116,12 @@ for (const column of ['full_name', 'username', 'email']) {
     await run_("CREATE TRIGGER full BEFORE INSERT ON lyn_role_permissions BEGIN SELECT RAISE(ABORT, 'the disk is full'); END");
     const failed = await admin('rbac/roles', { name: 'Half', permissions: ['reports.see'] }, cookie);
     await run_('DROP TRIGGER full');
+    await run_("CREATE TRIGGER full BEFORE INSERT ON lyn_role_permissions BEGIN SELECT RAISE(ABORT, 'app:S3cr/et@1@db.internal is down, tok-12345678/x'); END");
+    const told = await admin('rbac/roles', { name: 'Half', permissions: ['reports.see'] }, cookie);
+    await run_('DROP TRIGGER full');
+    same([told.status, told.json.error], [500, 'Nothing was saved: ••••••••@db.internal is down, ••••••••'], 'and what the database says is told without secrets');
+    await run_("INSERT INTO lyn_rbac_group_roles VALUES (77, 'staff')");
+    same((await admin('rbac', undefined, cookie)).json.roles.map(r => [r.slug, r.groupIds, r.groupCount]), [['staff', [], 0]], 'a group that isn\'t there isn\'t listed');
     same([failed.status, /Nothing was saved.*the disk is full/.test(failed.json.error), (await admin('rbac', undefined, cookie)).json.roles.map(r => r.slug)], [500, true, ['staff']], 'nothing is left of a role that can\'t be saved');
     /* Sessions end: not used for long, or too old */
     for (const [what, old] of [['nobody has used for a year', 'seen = seen - 31536000'], ['is a year old', 'born = born - 31536000']]) {

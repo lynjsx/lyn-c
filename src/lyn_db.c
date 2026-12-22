@@ -537,13 +537,12 @@ LynVal *lyn_migrate_dir(LynDb *db, const char *dir, bool back) {
 }
 
 LynVal *lyn_migrate_dir_status(LynDb *db, const char *dir) {
-    LynVal *out = lyn_arr();
-    if (db) lyn_migrator_init(db);
-    size_t n = 0;
+    LynVal *out = lyn_arr(), *kept = db ? lyn_db_query_one(db, "SELECT 1 AS n FROM sqlite_master WHERE type = 'table' AND name = '_lyn_migrations'", NULL) : NULL;
+    size_t n = 0; /* (only looking makes no table) */
     char **names = migration_files(dir, &n);
     for (size_t k = 0; k < n; k++) {
         LynVal *p = lyn_arr(); lyn_arr_push(p, lyn_str(names[k]));
-        LynVal *row = db ? lyn_db_query_one(db, "SELECT batch, applied_at FROM _lyn_migrations WHERE id = ?", p) : NULL;
+        LynVal *row = kept ? lyn_db_query_one(db, "SELECT batch, applied_at FROM _lyn_migrations WHERE id = ?", p) : NULL;
         lyn_free(p);
         LynVal *m = lyn_obj();
         lyn_obj_set_str(m, "migration", names[k]);
@@ -555,6 +554,7 @@ LynVal *lyn_migrate_dir_status(LynDb *db, const char *dir) {
         free(names[k]);
     }
     free(names);
+    lyn_free(kept);
     return out;
 }
 

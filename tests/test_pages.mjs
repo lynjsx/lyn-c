@@ -96,6 +96,8 @@ void tell(void) {
   'database/migrations/2026_01_01_000001_create_notes.sql': 'CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);\n-- down\nDROP TABLE notes;\n',
 }, { name: 'Shop', auth: { table: 'users' } });
 
+const preview = async read => { for (const f of ['component/StatusBadge.lync', 'demo/Demo.lync', 'docs/README.md', 'faq/FAQ.md']) await read(`ui/remote/preview?file=${LIBRARY}${f}&repo=${REPO}&branch=${COMMIT}`); };
+
 /** Every answer the pages read, by the address they ask (without the API's prefix) */
 async function answers(restart) {
   const headers = { 'X-Lyn-Studio': '1', 'X-Lyn-Admin': '1', 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin' };
@@ -120,7 +122,7 @@ async function answers(restart) {
   await ask(s, '/api/cards');
   for (const a of ['overview', 'routes', 'services', 'middlewares', 'impersonation', 'db/tables', 'db/rows?table=users&page=1', 'migrations', 'queue', 'live', 'schedules', 'mail', 'cache', 'ui/catalog', `ui/remote?repo=${REPO}&branch=main`]) await read(a);
   for (const m of studio.mail.messages) await read(`mail/message?id=${m.id}`);
-  for (const f of ['component/StatusBadge.lync', 'demo/Demo.lync', 'docs/README.md', 'faq/FAQ.md']) await read(`ui/remote/preview?file=${LIBRARY}${f}&repo=${REPO}&branch=${COMMIT}`);
+  await preview(read);
   await read('profiler');
   const signed = await send('/_lyn/admin/api/dev-login', { id: 1 });
   admin['dev-login'] = signed.json;
@@ -137,6 +139,29 @@ const start = async () => { s = await serve(dir, PORT, { env: { ...github.env, L
 await start();
 const file = path.join(TMP, 'pages-answers.json');
 try { fs.writeFileSync(file, JSON.stringify(await answers(async () => { await s.stop(); await start(); }))); } finally { await s.stop(); }
+
+// Each view that the features allow, opened with the answers: of the app above, and of one that has nothing
+async function smoke(what, answersFile, least) {
+  const r = await run([path.join(ROOT, 'tests/pages/smoke.js'), answersFile, path.join(ROOT, 'runtime/ui')], { bin: process.execPath, timeout: 300000 });
+  const views = Number(/^(\d+) views, nothing wrong$/m.exec(r.out)?.[1]);
+  check(r.code === 0 && views >= least, `${what}: every view opens, and nothing is wrong in it`, r.out.slice(0, 3000));
+}
+await smoke('an app with something everywhere', file, 80);
+const bare = app('pages-nothing', { 'ui/pages/index.lync': `${H}LynNode Index(void) { return <p>Hello</p>; }\n` });
+s = await serve(bare, PORT, { env: { ...github.env, LYN_JOBS: 'off' } });
+try {
+  const headers = { 'X-Lyn-Studio': '1', 'X-Lyn-Admin': '1', 'Sec-Fetch-Site': 'same-origin' }, nothing = { studio: {}, admin: {} };
+  const tables = async () => (await run(['-batch', path.join(bare, 'database/app.sqlite'), "SELECT type, name, sql FROM sqlite_master; SELECT 'roles', COUNT(*) FROM lyn_roles"], { bin: 'sqlite3' })).out;
+  const before = await tables();
+  for (const a of ['overview', 'routes', 'services', 'middlewares', 'impersonation', 'graph', 'db/tables', 'migrations', 'queue', 'live', 'schedules', 'mail', 'cache', 'ui/catalog', `ui/remote?repo=${REPO}&branch=main`, 'diagnostics', 'profiler']) nothing.studio[a] = (await ask(s, `/_lyn/studio/api/${a}`, { headers })).json;
+  await preview(async a => { nothing.studio[a] = (await ask(s, encodeURI(`/_lyn/studio/api/${a}`), { headers })).json; });
+  for (const t of nothing.studio['db/tables'].tables.filter(t => t.name !== 'lyn_sessions')) nothing.studio[`db/rows?table=${t.name}&page=1`] = (await ask(s, `/_lyn/studio/api/db/rows?table=${t.name}&page=1`, { headers })).json;
+  for (const a of ['schema', 'docs', 'rbac']) nothing.admin[a] = (await ask(s, `/_lyn/admin/api/${a}`, { headers })).json;
+  same(await tables(), before, 'reading makes no table and no role');
+  const nothingFile = path.join(TMP, 'pages-nothing.json');
+  fs.writeFileSync(nothingFile, JSON.stringify(nothing));
+  await smoke('an app with nothing', nothingFile, 30);
+} finally { await s.stop(); }
 
 const casesOf = (...files) => files.flatMap(f => [...fs.readFileSync(path.join(ROOT, 'tests/pages', f), 'utf8').matchAll(/^ {2,4}async (\w+)\(\) \{$/gm)].map(m => m[1])).sort();
 async function pages(cases, dom, ...only) {
