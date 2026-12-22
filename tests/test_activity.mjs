@@ -114,6 +114,8 @@ LynVal *api_huge(void) {
 }
 // @Endpoint("POST", "/api/socket")
 LynVal *api_socket(void) { return lyn_bool(socket(AF_INET, SOCK_STREAM, 0) >= 0); } // the app's own, which nobody closes for a program that it starts
+// @Endpoint("POST", "/api/fails")
+void api_fails(void) { lyn_throw(500, "${ADDRESS} password=hunter2 ${TOKEN}"); }
 // @Endpoint("POST", "/api/bytes")
 void api_bytes(void) {
     char b[256];
@@ -218,6 +220,7 @@ try {
   same((await live()).events[0].payload, '{}', 'an event of the app without a payload is what its pages get');
   await call('/api/emit', { channel: 'orders', payload: { password: 'x', url: ADDRESS } });
   same((await newest()).payload, JSON.stringify({ password: 'x', url: ADDRESS }), 'an event is shown as it is');
+  same((await sent({ channel: 'orders:1,2', payload: '1' })).registered, false, 'no page can follow a channel with a comma, whatever pattern it matches');
   // Who follows
   const streams = [];
   const follow = channels => new Promise(r => { const q = http.get({ host: '127.0.0.1', port: PORT, path: `/_lyn/live?stream=1&channels=${channels}`, agent: false, headers: { Accept: 'text/event-stream' } }, res => { res.on('data', () => {}); res.on('error', () => {}); r(res.statusCode); }); q.on('error', () => {}); streams.push(q); });
@@ -298,6 +301,10 @@ try {
   r = await go('longer');
   same([r, Date.now() - before < 4400], [{ ok: true, status: 'running', durationMs: null, error: null }, true], 'a long one goes on after the answer');
   same([(await task('longer')).running, (await go('longer')).status], [true, 'skipped'], 'and is still running');
+  const id = (await task('longer')).id, other = await serve(dir, PORT + 5, { env: { LYN_JOBS: 'off' } });
+  const there = await ask(other, S + 'schedules/run', { method: 'POST', headers: X, body: JSON.stringify({ id }) });
+  same([there.json.ok, there.json.status, there.json.error], [false, 'skipped', 'Not run: it is still running'], 'another server of the app doesn\'t run it meanwhile either');
+  await other.stop();
   await until('it ends', async () => { const t = await task('longer'); return t.lastRun && !t.running; });
   last = await task('longer');
   same([last.running, last.lastRun.status, last.lastRun.durationMs > 4400, await effects('longer')], [false, 'ran', true, '1'], 'its result is in the list later');
@@ -378,6 +385,8 @@ try {
   r = await get('queue');
   same([r.json.failed.map(j => j.error_message), r.json.progress.find(p => p.name === 'bytes').error, /S3cr|tok-1234|a b'/.test(r.text)], [[why], why, false], 'one that failed for good');
 
+  await call('/api/fails');
+  same((await get('profiler')).json.entries.find(e => e.path === '/api/fails').error, why, 'nor does the profiler');
   await call('/api/bytes');
   await post('queue/work', {});
   r = await get('queue');
@@ -430,7 +439,7 @@ try {
 // ---------------------------------------------------------------------------------------------------------------------
 // The scheduler itself: once a minute, and Run now doesn't take its turn
 // ---------------------------------------------------------------------------------------------------------------------
-dir = app('activity-minute', { ...FILES, '.env': `APP_KEY=0123456789abcdef0123456789abcdef\n` });
+dir = app('activity-minute', { ...FILES, '.env': `APP_KEY=0123456789abcdef0123456789abcdef\nAPI_TOKEN=${TOKEN}\n` });
 s = await serve(dir, PORT);
 try {
   const minute = async () => (await get('schedules')).json.tasks.find(t => t.name === 'app.tasks.minute');
@@ -441,6 +450,13 @@ try {
   check((await minute()).lastRun.startedAt >= first.lastRun.startedAt, 'the last one is shown');
   await call('/api/mail', { to: 'ann@example.com', subject: 'Logged', text: 'x' });
   same((await get('mail')).json.messages.map(m => [m.transport, m.status, m.error]), [['log', 'logged', null]], 'a mail that is only written down');
+} finally { await s.stop(); }
+// A table whose module isn't there: the message has the module's name
+await run(['-batch', path.join(dir, 'database/app.sqlite'), '.timeout 5000', '.dbconfig defensive off',
+  `PRAGMA writable_schema = ON; INSERT INTO sqlite_master (type, name, tbl_name, rootpage, sql) VALUES ('table', 'ghost', 'ghost', 0, 'CREATE VIRTUAL TABLE ghost USING "${TOKEN}"(a)');`], { bin: 'sqlite3' });
+s = await serve(dir, PORT);
+try {
+  same((await get('db/tables')).json.tables.find(t => t.name === 'ghost').error, `no such module: ${HIDDEN}`, 'a table that can\'t be read says why, without the secret in it');
 } finally { await s.stop(); }
 
 // ---------------------------------------------------------------------------------------------------------------------
