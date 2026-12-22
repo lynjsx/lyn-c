@@ -1,6 +1,8 @@
 /* Studio's UI & Generator tab: the kit (catalog, add), the CRUD generator, bundles (export, install) and the Online
  * Explorer of components on GitHub (remote, preview, demo, install). Studio's guards have run before any of this
  * (lyn_studio.c). Files are only written below the project's components and pages folders. */
+#define _DARWIN_C_SOURCE
+#define _DEFAULT_SOURCE /* realpath, in glibc */
 #define _POSIX_C_SOURCE 200809L
 #include "lyn_http.h"
 #include "lyn_core.h"

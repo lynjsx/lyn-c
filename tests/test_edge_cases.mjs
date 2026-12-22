@@ -3,6 +3,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import { networkInterfaces } from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -80,6 +81,15 @@ try {
   const tunnel = { Host: 'tunnel.test', Origin: 'https://tunnel.test', 'X-Forwarded-For': '9.9.9.9', 'X-Forwarded-Proto': 'https' };
   same([(await admin('dev-login', { id: 1 }, tunnel)).status, (await admin('login', { email: 'ada@example.com', password: 'the right one' }, tunnel)).status, (await ask(s, '/_lyn/admin/login', { headers: tunnel })).status], [403, 403, 403], 'an attacker behind a tunnel whose name is allowed');
   same((await admin('dev-login', { id: 1 }, { Host: 'evil.test', Origin: 'http://evil.test' })).status, 403, 'nor by DNS rebinding');
+  const bare = lines => new Promise(r => { let text = ''; const c = net.connect(PORT, '127.0.0.1', () => c.end(lines.join('\r\n') + '\r\n\r\n{"id":1}')); c.on('data', d => text += d); c.on('close', () => r(Number(text.split(' ')[1]))); c.on('error', () => r(0)); });
+  const LOGIN = ['POST /_lyn/admin/api/dev-login HTTP/1.0', 'X-Lyn-Admin: 1', 'Content-Type: application/json', 'Content-Length: 8'];
+  same([await bare(LOGIN), await bare([...LOGIN, 'Host:']), await bare([...LOGIN, 'Host: localhost'])], [403, 403, 200], 'nor for a request that names no host');
+  const OVERVIEW = ['GET /_lyn/studio/api/overview HTTP/1.1', 'Host: localhost', 'X-Lyn-Studio: 1', 'Connection: close'];
+  same([await bare(OVERVIEW), await bare([...OVERVIEW, ...Array.from({ length: 90 }, (_, i) => `A${i}: 1`), 'X-Forwarded-For: 9.9.9.9'])], [200, 403], 'one header of a proxy behind many others is enough');
+  for (const [what, more] of [['300 headers', [...Array.from({ length: 300 }, (_, i) => `A${i}: 1`), 'X-Forwarded-For: 9.9.9.9']], ['a blank after the name', ['X-Real-IP : 9.9.9.9']], ['a NUL in the name', ['X-Real\0-IP: 9.9.9.9']], ['a folded line', ['A: 1', ' X-Real-IP: 9.9.9.9']], ['a bare line feed', ['A: 1\nX-Real-IP: 9.9.9.9']], ['two hosts', ['Host: evil.test']]]) {
+    const code = await bare([...OVERVIEW, ...more]);
+    check(code >= 400, `a header can't be hidden by ${what}`, code);
+  }
 
   /* ... and its session is good for nothing else than this computer */
   const quick = (await admin('dev-login', { id: 1 })).cookie;

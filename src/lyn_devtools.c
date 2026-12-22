@@ -426,7 +426,7 @@ bool lyn_quick_sign_in(const LynApp *app, const LynVal *req) {
     if (!app || lyn_env_is_prod(&app->env) || *lyn_env_get(&app->env, "LYN_ADMIN_PASSWORD_HASH", "") || *lyn_env_get(&app->env, "LYN_ADMIN_PASSWORD", "")) return false;
     if (!lyn_http_is_this_computer(req)) return false;
     const char *host = lyn_http_header(lyn_obj_get(req, "headers"), "Host");
-    if (!host || !*host) return true; /* every browser and every tunnel sends one: this is a program on this computer */
+    if (!host || !*host) return false;
     char name[256];
     lyn_host_name(host, name, sizeof(name));
     return lyn_host_is_this_computer(name);
