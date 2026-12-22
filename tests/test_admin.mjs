@@ -68,6 +68,13 @@ LynVal *api_import(void) { return lyn_int(1); }
 // @Endpoint("DELETE", "/admin/orders/:id")
 // @Auth("admin")
 LynVal *delete_order(void) { return obj("gone", lyn_str(req_param("id"))); }
+// @Endpoint("POST", "/api/admin/check")
+// @Admin(title="Check", type="form", group="Shop", fields='{"name": {"required": false}}')
+LynVal *api_check(void) {
+    if (strcmp(lyn_obj_get_str(req_body(), "name", ""), "taken") == 0) { Page_status(409); return obj("error", lyn_str("It is taken")); }
+    Page_status(422);
+    return lyn_obj_get(lyn_validate(req_body(), lyn_json("{\\"name\\": \\"required\\"}")), "errors");
+}
 // @Endpoint("GET", "/api/admin/export")
 // @Admin(title="Export", type="custom", group="Shop")
 LynVal *api_export(void) { Page_csv("teas.csv", lyn_json("[[\\"a\\", 1]]")); return NULL; }
@@ -216,10 +223,10 @@ try {
   check(wanted.length > 5 && wanted.every(k => schema.text[k]), 'every text the page asks for', wanted.filter(k => !schema.text[k]));
   const item = title => schema.items.find(i => i.title === title), param = (title, name) => item(title)?.params.find(p => p.name === name);
   same(schema.items.map(i => i.id).sort(), ['admin_rpc:shop.admin.billing.anything', 'admin_rpc:shop.admin.billing.invoice_stats', 'admin_rpc:shop.admin.billing.refund', 'admin_rpc:shop.admin.billing.slowly',
-    'endpoint:DELETE:/admin/orders/{id}', 'endpoint:GET:/api/admin/export', 'endpoint:GET:/api/admin/teas', 'endpoint:POST:/api/admin/teas-csv', 'endpoint:POST:/api/admin/teas/{sku}',
+    'endpoint:DELETE:/admin/orders/{id}', 'endpoint:GET:/api/admin/export', 'endpoint:GET:/api/admin/teas', 'endpoint:POST:/api/admin/check', 'endpoint:POST:/api/admin/teas-csv', 'endpoint:POST:/api/admin/teas/{sku}',
     'registered:cache.clear', 'rpc:shop.admin_ping', 'rpc:shop.restock'], 'what is shown: @Admin, the names and addresses of administrators, admin_register(); nothing hidden or public');
-  same(schema.counts, { total: 12, groups: schema.groups.length, endpoints: 5, rpcs: 2, adminRpcs: 5, byType: schema.counts.byType }, 'the counts');
-  same(Object.values(schema.counts.byType).reduce((a, b) => a + b, 0), 12, 'by type');
+  same(schema.counts, { total: 13, groups: schema.groups.length, endpoints: 6, rpcs: 2, adminRpcs: 5, byType: schema.counts.byType }, 'the counts');
+  same(Object.values(schema.counts.byType).reduce((a, b) => a + b, 0), 13, 'by type');
   same([schema.groups[0].name, schema.groups[0].slug, schema.groups[0].icon, schema.groups[0].order, schema.groups[0].description], ['Shop', 'shop', 'box', 1, 'What is sold'], 'admin_group() comes first');
   const teas = item('Teas');
   same([teas.kind, teas.type, teas.method, teas.path, teas.columns, teas.autoLoad, teas.submitLabel, teas.discovery, teas.description, teas.source, teas.icon], ['endpoint', 'table', 'GET', '/api/admin/teas', ['sku', 'name'], true, 'Load', 'attribute', 'Every tea of the shop', 'ui/admin/actions.lync:6', 'box'], 'an endpoint with @Admin');
@@ -245,6 +252,8 @@ try {
   same((await invoke(item('Change a tea').id, { sku: 'a b/c', stock: 4, active: true }, ada)).json.result, { sku: 'a b/c', stock: 4, active: true }, 'a POST endpoint its address and body');
   const tooMany = await invoke(item('Change a tea').id, { sku: 'x', stock: 400 }, ada);
   same([tooMany.status, Object.keys(tooMany.json.errors ?? {})], [422, ['stock']], 'what lyn_validate finds stands beside its field');
+  const mine = [await invoke(item('Check').id, {}, ada), await invoke(item('Check').id, { name: 'taken' }, ada)];
+  same(mine.map(r => [r.status, r.json.ok, r.json.error, r.json.errors, 'result' in r.json]), [[422, false, 'This field is required.', { name: ['This field is required.'] }, false], [409, false, 'It is taken', undefined, false]], 'an endpoint that answers with a status of its own');
   same((await invoke(order.id, { id: '12' }, ada)).json.result, { gone: '12' }, 'an address with :id');
   const csv = await invoke(item('Export').id, {}, ada);
   same([csv.status, /^text\/csv/.test(csv.headers['content-type']), csv.headers['content-disposition'], typeof csv.json?.result], [200, false, undefined, 'string'], 'a file stays an answer of the console');
@@ -339,6 +348,19 @@ try {
   const last = tries.at(-1);
   same([last.status, Number(last.headers['retry-after']) > 0, /^Too many login attempts\. Try again in \d+s\.$/.test(last.json?.error)], [429, true, true], 'guessing passwords is slowed down');
 } finally { await s.stop(); }
+
+/* ---------------- the samples of the Docs tab are an app ---------------- */
+const samples = {};
+for (const { html } of JSON.parse(fs.readFileSync(path.join(ROOT, 'runtime/port/admin-docs.json'), 'utf8')).sections)
+  for (const [, code] of html.matchAll(/<pre>([^]*?)<\/pre>/g)) {
+    const text = code.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, '&'), file = /^\/\/ ((?:app|ui)\/\S+)\n/.exec(text)?.[1];
+    if (file) samples[file] = (samples[file] ?? '#include "lyn.h"\n') + text;
+  }
+same(Object.keys(samples).length, 12, 'the files in the Docs tab');
+const compiled = await run(['check', app('admin-docs', { 'ui/pages/index.lync': '#include "lyn.h"\n' + page('Index', '    return <p>x</p>;'), ...samples,
+  // the role that gives what the sample page asks for
+  'app/roles.c': '#include "lyn.h"\nvoid sample_roles(LynApp *app);\nvoid sample_roles(LynApp *app) { lyn_perms_grant_role(app->perms, "lead", "*"); }\n' }, CONFIG)]);
+same(compiled.code, 0, `they compile: ${compiled.out}`);
 
 /* ---------------- LYN_ADMIN_PASSWORD, and a live site ---------------- */
 const KEY = { APP_KEY: 'k'.repeat(48) }, LIVE = { ...KEY, LYN_ENV: 'production' };

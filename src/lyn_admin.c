@@ -1062,6 +1062,21 @@ done:;
     if (!res && status < 400) status = 500;
     lyn_obj_set_bool(out, "ok", res && status < 400);
     lyn_obj_set_int(out, "status", status);
+    if (res && status >= 400) { /* Page_status(422) and an answer: {"error": ...}, or lyn_validate's errors by field */
+        const LynVal *by = lyn_obj_get(res, "errors");
+        bool fields = res->type == LYN_OBJ && res->u.o.len > 0;
+        for (size_t i = 0; fields && i < res->u.o.len; i++) fields = res->u.o.entries[i].val->type == LYN_ARR;
+        if (!by && fields) by = res;
+        if (!*err) snprintf(err, sizeof(err), "%s", lyn_obj_get_str(res, "error", lyn_as_str(res, "")));
+        if (by && by->type == LYN_OBJ) {
+            lyn_free(errors);
+            errors = lyn_clone(by);
+            if (!*err && errors->u.o.len) snprintf(err, sizeof(err), "%s", lyn_as_str(lyn_arr_get(errors->u.o.entries[0].val, 0), ""));
+        }
+        if (!*err) snprintf(err, sizeof(err), "The endpoint answered %d", status);
+        lyn_free(res);
+        res = NULL;
+    }
     if (res) lyn_obj_set(out, "result", res);
     else {
         lyn_obj_set_str(out, "error", *err ? err : "The function failed");
