@@ -168,7 +168,7 @@ export async function chrome(port) {
 export function example(name) {
   const from = path.join(ROOT, 'examples', name), dir = path.join(TMP, `demo-${name}`);
   fs.rmSync(dir, { recursive: true, force: true });
-  fs.cpSync(from, dir, { recursive: true, filter: f => !/\/(data|storage|\.lyn-cache)$/.test(f) });
+  fs.cpSync(from, dir, { recursive: true, filter: f => !/\/(data|storage|\.lyn-cache)$|\.sqlite(-wal|-shm)?$/.test(f) });
   return dir;
 }
 
@@ -181,6 +181,19 @@ export function check(ok, what, detail = '') {
   return false;
 }
 export const same = (got, want, what) => check(JSON.stringify(got) === JSON.stringify(want), what, `got  ${JSON.stringify(got)}\n       want ${JSON.stringify(want)}`);
+/** Has the value this shape? 'string', 'number', 'boolean', 'object' (also a list), 'any'; [x]: a list of x with at least one in it; {k: x}: an object with at least these */
+export function shape(value, want, what) {
+  const wrong = [];
+  const look = (v, w, at) => {
+    if (w === 'any') { if (v === undefined) wrong.push(`${at} is missing`); return; }
+    if (typeof w === 'string') { if (typeof v !== w || v === null) wrong.push(`${at} is ${v === null ? 'null' : typeof v}, not ${w}`); return; }
+    if (Array.isArray(w)) { if (!Array.isArray(v) || !v.length) wrong.push(`${at} is no list with something in it`); else v.forEach((x, i) => look(x, w[0], `${at}[${i}]`)); return; }
+    if (typeof v !== 'object' || v === null || Array.isArray(v)) { wrong.push(`${at} is no object`); return; }
+    for (const k of Object.keys(w)) look(v[k], w[k], `${at}.${k}`);
+  };
+  look(value, want, what);
+  return check(!wrong.length, `the shape of ${what}`, wrong.slice(0, 8).join('; '));
+}
 export function done(title) {
   console.log(`${title}: ${passed} passed, ${failures.length} failed`);
   process.exitCode = failures.length ? 1 : 0;

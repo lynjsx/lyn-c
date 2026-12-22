@@ -698,6 +698,7 @@ static int fetch(const char *url, LynBuf *out) {
 static bool valid_repo(const char *r) {
     const char *slash = strchr(r, '/');
     if (!slash || slash == r || !slash[1] || strchr(slash + 1, '/') || strlen(r) > 200) return false;
+    if (strncmp(r, "./", 2) == 0 || strncmp(r, "../", 3) == 0 || strcmp(slash, "/.") == 0 || strcmp(slash, "/..") == 0) return false;
     for (const char *p = r; *p; p++) if (!isalnum((unsigned char)*p) && !strchr("_.-/", *p)) return false;
     return true;
 }
