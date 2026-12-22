@@ -36,6 +36,7 @@ LynVal *lyn_graph_files(const char *root, const char *const *paths, size_t n, co
 /* Invoke C compiler (cc) without a shell; captures stdout/stderr in out */
 const char *lyn_cc_bin(void);
 bool        lyn_run_cc(char *const argv[], LynBuf *out);
+void        lyn_cc_reads_only(const char *dir); /* the compiler reads dir, the system's folders and its own (NULL: as this process) */
 bool        lyn_cc_errors(const char *said, LynVal *errors);
 
 #ifdef __cplusplus

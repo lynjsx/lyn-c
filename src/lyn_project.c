@@ -400,7 +400,10 @@ static bool build_native_bundle(LynApp *app, const char *const *c_files, size_t 
     argv[a++] = "-o";
     argv[a++] = tmp;
     for (size_t i = 0; i < n_c; i++) argv[a++] = (char *)c_files[i];
-    for (size_t i = 0; i < lyn_arr_len(more); i++) argv[a++] = (char *)lyn_as_str(lyn_arr_get(more, i), "");
+    for (size_t i = 0; i < lyn_arr_len(more); i++) {
+        const char *m = lyn_as_str(lyn_arr_get(more, i), "");
+        if (*m) argv[a++] = (char *)m; /* (GCC takes an empty one for a file) */
+    }
 
     LynBuf out; lynbuf_init(&out);
     lynbuf_puts(&out, "");
@@ -637,6 +640,8 @@ static int bootstrap_in(const char *t) {
     return like;
 }
 
+bool (*lyn_app_before_load)(const char *root_dir, char *why, size_t cap);
+
 static bool compile_and_load(LynApp *app, bool load_runtime, LynVal *errors) {
     char gen_dir[PATH_MAX];
     struct timespec t0, t1;
@@ -789,6 +794,11 @@ static bool compile_and_load(LynApp *app, bool load_runtime, LynVal *errors) {
         all_c[nc++] = lyn_strdup(mpath);
         ok = build_native_bundle(app, (const char *const *)all_c, nc, hash, lib, sizeof(lib), errors);
     }
+    char not_now[300] = "";
+    if (ok && lyn_app_before_load && !lyn_app_before_load(app->root_dir, not_now, sizeof(not_now))) {
+        add_error(errors, "LOAD", NULL, 0, not_now);
+        ok = false;
+    }
     if (ok) {
         app->native_dl = dlopen(lib, RTLD_NOW | RTLD_LOCAL);
         if (!app->native_dl) {
@@ -833,8 +843,9 @@ static void open_mailer(LynApp *app) {
         lyn_mailer_init_smtp(&app->mailer, lyn_env_get(&app->env, "SMTP_HOST", "127.0.0.1"), atoi(lyn_env_get(&app->env, "SMTP_PORT", "25")));
     else if (strcmp(driver, "log") == 0) {
         lyn_mailer_init_log(&app->mailer, app->paths->mail_log);
-    } else {
-        if (strcmp(driver, "none") != 0) fprintf(stderr, "[lyn] MAIL_DRIVER=%s isn't log, smtp or none: no mail is sent\n", driver);
+    } else if (strcmp(driver, "fake") == 0) lyn_mailer_init_fake(&app->mailer); /* for tests: kept in memory, never sent */
+    else {
+        if (strcmp(driver, "none") != 0) fprintf(stderr, "[lyn] MAIL_DRIVER=%s isn't log, smtp, fake or none: no mail is sent\n", driver);
         lyn_mailer_init_none(&app->mailer);
     }
 }

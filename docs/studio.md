@@ -15,13 +15,13 @@
 
 ## Who can open it
 
-A browser on this computer that asks for `localhost`, a name that ends in `.localhost`, or an IP address. Other names are
-allowed in `.env`: `LYN_STUDIO_HOSTS=shop.test`. It is off in production, for requests from another site, and for those that a
-proxy or a tunnel passes on: a header such as `X-Forwarded-For`, `Forwarded`, `Via` or `CF-Connecting-IP` is enough, whatever it
-says. A tunnel that passes on the bare connection (`ssh -R`, `ngrok tcp`) looks like a browser on this computer, and so does a web
-server in front that adds no such header and asks for `127.0.0.1` itself, as nginx does unless told otherwise. Don't point a tunnel
-at the development server; a web server in front keeps the name (`proxy_set_header Host $host`, `ProxyPreserveHost On`) and adds
-`X-Forwarded-For`.
+A browser on this computer that asks for `localhost`, `*.localhost`, `127.0.0.1` or `[::1]`. Another name of this computer, such as one in
+`/etc/hosts`, is allowed in `.env`: `LYN_STUDIO_HOSTS=shop.test`. It is off in production, for the visitors of a tunnel or proxy, and for
+requests from another site. A refusal says which header it was. **Some tunnels can't be told from you**, and then everyone they
+let in gets Studio: [what Lyn can't see](security.md#while-developing).
+
+To use the Studio of another machine, bring its port to your own computer with `ssh -L 8080:127.0.0.1:8080 you@machine`, and open
+`http://localhost:8080/_lyn/studio`.
 
 What changes something also needs the header `X-Lyn-Studio: 1`, which only Studio's own page can send.
 
@@ -31,9 +31,9 @@ A setting whose name has `secret`, `pass`, `token`, `key`, `private`, `credentia
 (`sk_l••••••••3f9a`; under 8 characters, nothing of it). **Unmask** shows the whole value and **Copy** copies it: both ask
 `POST /_lyn/studio/api/env/reveal`, which gives only what the `.env` file sets, not the process environment.
 
-A column that is called a password, a token, a secret or an API key shows `[hidden]` instead of its value, in the tables and in the
-SQL runner. The profiler hides passwords, tokens and cookies, also in addresses, and the values of queries that write them. The
-cache tab lists keys, never values.
+A column that is called a password, a token, a secret or an API key shows `[hidden]` instead of its value, in the tables and
+in the SQL runner. The profiler hides passwords, tokens and cookies, also in addresses (`?token=...`, and the path where the
+route calls it one: `/reset/{token}`), and the values of queries that write them. The cache tab lists keys, never values.
 
 ## SQL
 
@@ -52,11 +52,19 @@ key of one column.
 
 ## Components of others
 
-**Online Explorer** lists the components of a GitHub repository, `lynjsx/c-components` unless you name another, shows their code
-and their demo, and copies one into `ui/components`. Both are C of somebody else that runs on your computer, the demo as soon as
-you open it: read the code first. A demo runs in a process of its own, for ten seconds at most, without the settings of your app
-and with an empty home folder; it can still read what your account can. Its page is shown in a frame with an origin of its own,
-where its scripts reach neither Studio nor the app.
+**Online Explorer** lists the components of a GitHub repository, `lynjsx/c-components` unless you name another, shows their
+code and their demo, and copies one into `ui/components`. Both are C of somebody else that runs on your computer, so read
+the code first; for a repository other than `lynjsx/c-components` Studio asks before it runs a demo.
+
+A demo runs in a process of its own, without the settings of your app. While it is compiled, the compiler reads only the
+demo's folder, the system's folders and its own. After that the demo can only draw its page: it opens no connection, starts no
+program, writes no file, and reads none but its own folder and the system's libraries. It is stopped after ten seconds, or
+when it prints more than 4 MB or takes more than 512 MB of memory. One demo runs at a time, and the app goes on meanwhile. Its
+page is shown in a frame with an origin of its own, where its scripts reach neither Studio nor the app.
+
+macOS does this with its sandbox, Linux with Landlock (5.13 and later) and a filter of system calls, on x86-64 and ARM64. Where
+that isn't there, Studio doesn't run demos and says so. This is a layer, not a virtual machine: a component that you install is
+a part of your app, and may do what your app may.
 
 ## The component graph
 

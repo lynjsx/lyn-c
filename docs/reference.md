@@ -47,7 +47,7 @@ request: don't free them. `NULL` is fine where a `LynVal *` is taken.
 | `req_files()` | [files of a form](forms.md#files) |
 | `lyn_throw(status, message)` | fail; write `return` after it |
 | `lyn_throw_invalid(checked)` | fail with 422 and what `lyn_validate` found; the Admin Console shows each message beside its field |
-| `is_dev()` | a request from this computer while developing |
+| `is_dev()` | a request from this computer while developing, [not through a tunnel](security.md#while-developing) |
 
 ## Database
 

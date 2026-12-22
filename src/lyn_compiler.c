@@ -6,6 +6,7 @@
 #define _DEFAULT_SOURCE /* realpath, in glibc */
 #define _POSIX_C_SOURCE 200809L
 #include "lyn_compiler.h"
+#include "lyn_sandbox.h"
 #include "lyn_cron.h"
 #include "lyn_html.h"
 #include "lyn_module.h"
@@ -33,6 +34,9 @@ const char *lyn_cc_bin(void) {
 }
 
 /* Without a shell in between; everything it says goes to out */
+static const char *g_reads_only;
+void lyn_cc_reads_only(const char *dir) { g_reads_only = dir; }
+
 bool lyn_run_cc(char *const argv[], LynBuf *out) {
     int fd[2];
     if (pipe(fd) != 0) return false;
@@ -45,6 +49,11 @@ bool lyn_run_cc(char *const argv[], LynBuf *out) {
         dup2(fd[1], STDOUT_FILENO);
         dup2(fd[1], STDERR_FILENO);
         close(fd[1]);
+        char why[300] = "";
+        if (g_reads_only && !lyn_sandbox_compiler(g_reads_only, argv[0], why, sizeof(why))) {
+            fprintf(stderr, "The compiler wasn't started: it can't be kept from other files (%s)\n", why);
+            _exit(127);
+        }
         execvp(argv[0], argv);
         fprintf(stderr, "%s can't be started. Install a C compiler, or name one in LYN_CC\n", argv[0]);
         _exit(127);
@@ -1107,7 +1116,8 @@ static void write_module(LynModule *m, LynCompileResult *res) {
     bool said = false;
     for (int i = 0; i < m->nd; i++) {
         LynDecl *d = &m->d[i];
-        if (!said && d->s >= m->after_includes) { lynbuf_puts(&c, others.data); said = true; }
+        /* not lines of the .lync file: the C compiler names them so, and the next #line goes back to the file */
+        if (!said && d->s >= m->after_includes) { if (*others.data) { lynbuf_puts(&c, "\n#line 1 \"names of other files\"\n"); lynbuf_puts(&c, others.data); } said = true; }
         if (d->kind != D_COMP) {
             c_line(&c, &m->src, d->s);
             lynbuf_append(&c, m->src.text + d->s, d->e - d->s);

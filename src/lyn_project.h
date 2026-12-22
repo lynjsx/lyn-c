@@ -18,6 +18,8 @@ void    lyn_paths_quiet(void);
 
 LynApp *lyn_app_load(const char *root_dir, LynVal **errors_out);
 LynApp *lyn_app_broken(const char *root_dir, const LynVal *errors);
+/* What happens when an app is compiled and before any of its code runs; false (with why): it isn't loaded */
+extern bool (*lyn_app_before_load)(const char *root_dir, char *why, size_t cap);
 void    lyn_app_free(LynApp *app);
 bool    lyn_app_build(const char *root_dir, LynVal **errors_out);
 /* The .lync files of a project, and its .c files: absolute paths, sorted, each once */

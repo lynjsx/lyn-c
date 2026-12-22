@@ -168,9 +168,9 @@ void        admin_group(const char *name, const char *icon, int order, const cha
     lyn_obj_set_str(g, "icon", icon ? icon : "");
     lyn_obj_set_int(g, "order", order);
     lyn_obj_set_str(g, "description", description ? description : "");
-    char slug[128];
-    lyn_admin_slug(name, slug, sizeof(slug));
-    lyn_obj_set(g_cur_rc->app->admin_groups, slug, g);
+    char *key = lyn_admin_group_key(name);
+    lyn_obj_set(g_cur_rc->app->admin_groups, key, g);
+    free(key);
 }
 
 /* "tag, limit:int, dry_run:bool" -> [{name, type}] */

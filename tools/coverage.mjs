@@ -7,7 +7,7 @@ import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dirname, '..'), COV = path.join(ROOT, 'build/cov');
 /** What Studio, the Admin Console and the project layout are made of */
-const TOOLS = ['lyn_admin.c', 'lyn_admin_rbac.c', 'lyn_devtools.c', 'lyn_project.c', 'lyn_studio.c', 'lyn_studio_ui.c'];
+const TOOLS = ['lyn_admin.c', 'lyn_admin_rbac.c', 'lyn_devtools.c', 'lyn_project.c', 'lyn_sandbox.c', 'lyn_studio.c', 'lyn_studio_ui.c'];
 /** The least of all lines, in percent; a little below what the tests reach in CI (2026-12: 92.49 and 98.89). Raise them, don't
  *  lower them. Without a Chrome on the computer the tests of the browser are left out, and all of src/ stays below. */
 const MIN = { all: 92, tools: 98.5 };
@@ -20,7 +20,7 @@ const llvm = (tool, args) => {
 };
 const raw = fs.readdirSync(path.join(COV, 'raw')).filter(f => f.endsWith('.profraw')).map(f => path.join(COV, 'raw', f));
 llvm('llvm-profdata', ['merge', '-sparse', ...raw, '-o', path.join(COV, 'all.profdata')]);
-const programs = ['lync', 'lyn_core_test', 'lyn_compiler_test', 'lyn_broken_test'].map(f => path.join(COV, f)).filter(f => fs.existsSync(f));
+const programs = ['lync', 'lyn_core_test', 'lyn_compiler_test', 'lyn_broken_test', 'lyn_visitor_test'].map(f => path.join(COV, f)).filter(f => fs.existsSync(f));
 const from = [programs[0], ...programs.slice(1).flatMap(p => ['-object', p]), `-instr-profile=${path.join(COV, 'all.profdata')}`];
 const { files } = JSON.parse(llvm('llvm-cov', ['export', '-summary-only', ...from])).data[0];
 const sum = { all: [0, 0], tools: [0, 0] }, rows = [];

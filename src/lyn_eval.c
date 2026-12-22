@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "lyn_eval.h"
+#include "lyn_http.h"
 #include "lyn_core.h"
 #include "lyn_ops.h"
 #include "lyn_crypto.h"
@@ -97,10 +98,15 @@ void lyn_req_init(LynReqCtx *rc, LynApp *app, LynVal *req_obj) {
     LynVal *su = lyn_session_get(&rc->session, "_user");
     if (su && su->type == LYN_OBJ) {
         rc->user = lyn_clone(su);
-        refresh_user(rc);
+        /* The quick sign-in of the Admin Console asks for no password: its sessions work only where it does. Those from before
+         * v0.3.1 don't say how they were made: while developing they end too */
+        const char *by = lyn_obj_get_str(rc->session.data, "_by", "");
+        if (strcmp(by, "quick") == 0 ? !lyn_http_quick_sign_in(app, rc->req) : !*by && app && !lyn_env_is_prod(&app->env)) {
+            lyn_session_del(&rc->session, "_lyn_impersonator_id");
+            lyn_session_del(&rc->session, "_lyn_impersonator");
+            lyn_req_logout(rc);
+        } else refresh_user(rc);
     }
-    /* One click in the Admin Console signed it in, without a password: only here, and until there is a password */
-    if (lyn_session_get(&rc->session, "_lyn_admin_quick") && !lyn_quick_sign_in(app, rc->req)) lyn_req_logout(rc);
 }
 
 static void password_mark(const LynVal *row, char out[17]);
@@ -175,7 +181,6 @@ bool lyn_req_login(LynReqCtx *rc, const LynVal *user) {
     lyn_db_drop_secrets(u);
     lyn_session_regenerate(&rc->session);
     lyn_session_del(&rc->session, "_lyn_admin_pwm"); /* the Admin Console asks again */
-    lyn_session_del(&rc->session, "_lyn_admin_quick");
     if (has_user_table(rc)) {
         LynVal *row = user_row(rc, id);
         if (!row) { lyn_free(u); return false; }
@@ -185,6 +190,7 @@ bool lyn_req_login(LynReqCtx *rc, const LynVal *user) {
         lyn_free(row);
     }
     lyn_session_set(&rc->session, "_user", lyn_clone(u));
+    lyn_session_set(&rc->session, "_by", lyn_str("login"));
     lyn_free(rc->user);
     rc->user = u;
     return true;
@@ -193,8 +199,8 @@ bool lyn_req_login(LynReqCtx *rc, const LynVal *user) {
 void lyn_req_logout(LynReqCtx *rc) {
     lyn_session_del(&rc->session, "_user");
     lyn_session_del(&rc->session, "_pwm");
+    lyn_session_del(&rc->session, "_by");
     lyn_session_del(&rc->session, "_lyn_admin_pwm");
-    lyn_session_del(&rc->session, "_lyn_admin_quick");
     lyn_session_regenerate(&rc->session);
     lyn_free(rc->user);
     rc->user = NULL;
@@ -295,7 +301,8 @@ static void no_error(LynReqCtx *rc) {
 static bool check_param_type(const LynVal *p, const LynVal *v) {
     const char *t = lyn_obj_get_str(p, "type", "any");
     if (strcmp(t, "any") == 0) return true;
-    if (!v) return false;
+    if (!v) return lyn_obj_get_bool(p, "optional", false); /* it has a default */
+    if (v->type == LYN_NULL && lyn_obj_get_bool(p, "nullable", false)) return true;
     if (strcmp(t, "float") == 0)  return v->type == LYN_INT || v->type == LYN_DOUBLE;
     if (strcmp(t, "string") == 0) return v->type == LYN_STR;
     if (strcmp(t, "bool") == 0)   return v->type == LYN_BOOL;
@@ -309,8 +316,10 @@ static bool check_param_type(const LynVal *p, const LynVal *v) {
 static LynVal *lyn_call_args(const LynVal *params, const LynVal *named) {
     LynVal *out = lyn_arr();
     for (size_t i = 0; i < lyn_arr_len(params); i++) {
-        const LynVal *v = lyn_obj_get(named, lyn_obj_get_str(lyn_arr_get(params, i), "name", ""));
+        const LynVal *p = lyn_arr_get(params, i), *v = lyn_obj_get(named, lyn_obj_get_str(p, "name", ""));
+        /* NULL in the list: not sent, and the function has a value of its own for it (int days = 30) */
         lyn_arr_push(out, v ? lyn_clone(v) : lyn_null());
+        if (!v && lyn_obj_get_bool(p, "optional", false)) { lyn_free(out->u.a.items[i]); out->u.a.items[i] = NULL; }
     }
     return out;
 }

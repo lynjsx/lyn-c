@@ -233,4 +233,41 @@ list = (await ask(s, '/_lyn/studio/api/cache')).json;
 check(list.entries.length === 0 && typeof list.error === 'string' && list.error, 'when Redis is away, Studio says so', list);
 await s.stop();
 
+// ---------------------------------------------------------------------------------------------------------------------
+// "cc" of lyn.json, mail through a relay
+// ---------------------------------------------------------------------------------------------------------------------
+const mails = [];
+const relay = net.createServer(c => {
+  let buf = '', data = false;
+  c.on('error', () => {});
+  c.write('220-relay\r\n220 ready\r\n');
+  c.on('data', d => {
+    buf += d;
+    for (;;) {
+      const end = data ? '\r\n.\r\n' : '\r\n', at = buf.indexOf(end);
+      if (at < 0) return;
+      const line = buf.slice(0, at);
+      buf = buf.slice(at + end.length);
+      mails.push(line);
+      if (data) { data = false; c.write('250 taken\r\n'); }
+      else if (/^RCPT TO:<nobody@/.test(line)) c.write('550 no such person\r\n');
+      else if (line === 'DATA') { data = true; c.write('354 go on\r\n'); }
+      else c.write(/^EHLO/.test(line) ? '250-hello\r\n250 SIZE 1000000\r\n' : '250 ok\r\n');
+    }
+  });
+});
+await new Promise(r => relay.listen(PORT + 3, '127.0.0.1', r));
+const mixed = app('project-more', {
+  'ui/pages/index.lync': `${H}#include "third.h"\nLynNode Index(void) {\n    const char *said = lyn_fmt("%s%d", GREETING, third());\n    return <main><b>{said}</b></main>;\n}\n`,
+  'third/third.h': '#pragma once\nstatic inline int third(void) { return 33; }\n',
+  'ui/api.lync': `${H}\n// @Endpoint("GET", "/api/mail/{to}")\nLynVal *mail_it(void) { return lyn_bool(mail_send(req_param("to"), "Tea", "Hello\\n.\\nBye")); }\n`,
+  '.env': `MAIL_DRIVER=smtp\nMAIL_FROM=Shop <shop@example.com>\nSMTP_HOST=127.0.0.1\nSMTP_PORT=${PORT + 3}\n`,
+}, { cc: ['-DGREETING="hello "', `-I${path.join(TMP, 'project-more/third')}`, '-Wl,-x', 5, ''] });
+s = await serve(mixed, PORT);
+check((await ask(s, '/')).text.includes('<b>hello 33</b>'), '"cc" of lyn.json gets to the compiler and the linker, without what is no text in it', (await ask(s, '/')).text.slice(0, 600));
+same([(await ask(s, '/api/mail/ann@example.com')).json, (await ask(s, '/api/mail/nobody@example.com')).json, (await ask(s, '/api/mail/no-address')).json], [true, false, false], 'mail goes to the relay, which may refuse it');
+check(mails.some(m => m.includes('Subject: Tea') && m.includes('\r\n..\r\n')), 'a line with one dot is sent as two', mails);
+await s.stop();
+await new Promise(r => relay.close(r));
+
 done('Project layout');

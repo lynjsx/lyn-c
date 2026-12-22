@@ -62,14 +62,17 @@ $(O)/lyn_compiler_test: tests/run_compiler_tests.c $(O)/liblync.a $(C_HDRS) | $(
 $(O)/lyn_broken_test: tests/run_broken_input.c $(O)/liblync.a $(C_HDRS) | $(O)/obj
 	$(CC) $(CFLAGS) $(EXPORT) $< $(FORCE_LIB) $(LDFLAGS) -o $@
 
+$(O)/lyn_visitor_test: tests/run_visitor_tests.c $(O)/liblync.a $(C_HDRS) | $(O)/obj
+	$(CC) $(CFLAGS) $(EXPORT) $< $(FORCE_LIB) $(LDFLAGS) -o $@
+
 # The headers of the core are for C++, too
 $(O)/lyn_headers_test: tests/headers.cc $(O)/liblync.a $(C_HDRS) | $(O)/obj
 	$(CXX) -std=c++17 -Wall -Wextra -Wno-unused-parameter -Iinclude -Isrc $(SAN_FLAGS) $(if $(wildcard $(SDK_INC)/sqlite3.h),-I$(SDK_INC),) $< $(FORCE_LIB) $(LDFLAGS) -o $@
 
 # Runs everything, also after a failure, and fails at the end
-test: all $(O)/lyn_core_test $(O)/lyn_compiler_test $(O)/lyn_broken_test $(O)/lyn_headers_test
+test: all $(O)/lyn_core_test $(O)/lyn_compiler_test $(O)/lyn_broken_test $(O)/lyn_visitor_test $(O)/lyn_headers_test
 	@failed=; \
-	for t in $(O)/lyn_headers_test $(O)/lyn_core_test $(O)/lyn_compiler_test "$(O)/lyn_broken_test 2000"; do ./$$t || failed="$$failed $$t"; done; \
+	for t in $(O)/lyn_headers_test $(O)/lyn_core_test $(O)/lyn_compiler_test $(O)/lyn_visitor_test "$(O)/lyn_broken_test 2000"; do ./$$t || failed="$$failed $$t"; done; \
 	for t in $(sort $(wildcard tests/test_*.mjs)); do LYNC="$(CURDIR)/$(BIN)/lync" node $$t || failed="$$failed $$t"; done; \
 	if [ -n "$$failed" ]; then echo "FAILED:$$failed"; exit 1; fi; echo "All tests passed"
 

@@ -178,10 +178,21 @@ try {
   const cookie = (await enter('admin')).cookie, schema = (await admin('schema', undefined, cookie)).json;
   same(schema.user, { id: 5, name: 'Bo', email: null, role: 'admin' }, 'who the session says');
   const pick = schema.items.find(i => i.fn === 'pick');
-  same(pick?.params.map(f => f.options), [[{ value: 'red', label: 'red' }, { value: 5, label: '5' }, { value: 1, label: 'One' }, { value: 'x', label: 'x' }, { value: '', label: '' }], [{ value: 's', label: 'Small' }, { value: 'l', label: '2' }]], 'the choices of a field, however they are written');
+  same(pick?.params.map(f => f.options), [[{ value: 'red', label: 'red' }, { value: '5', label: '5' }, { value: '1', label: 'One' }, { value: 'x', label: 'x' }, { value: '', label: '' }], [{ value: 's', label: 'Small' }, { value: 'l', label: '2' }]], 'the choices of a field, however they are written');
   const again = schema.items.filter(i => i.id === 'registered:again');
   same([again.map(i => [i.title, i.params.map(p => p.name)]), (await admin('invoke', { id: 'registered:again', args: { tag: 'x' } }, cookie)).json.result], [[['Second', ['tag']]], 'second'], 'registered twice: the last one counts');
   check(/admin_register\("again"\): \.fields isn't a JSON object/.test(s.log), 'and fields that are none are named', s.log);
+} finally { await s.stop(); }
+
+/* The cache in files: with their names, sizes and ends; what isn't an entry of it stays */
+/* Tabs: one for each name, however it is written, and an address that no other has */
+const tabs = app('odd-tabs', { 'ui/pages/index.lync': INDEX, 'app/boot.c': `${H}void lyn_app_bootstrap(LynApp *app) { (void)app; admin_group("R&D", "box", 1, "Research"); admin_group("users", "users", 2, NULL); }\n`,
+  'ui/panels.lync': H + ['R&D', 'R D', 'r&d', '\u8336', '\u7dd1\u8336', 'Docs', 'RBAC', 'overview', 'Users', 'USERS'].map((g, i) => `// @Admin(title="P${i}", group="${g}", type="action")\nLynVal *p${i}(void) { return lyn_int(${i}); }\n`).join('') });
+s = await serve(tabs, PORT, { env });
+try {
+  const schema = (await admin('schema')).json;
+  same(schema.groups.map(g => [g.name, g.slug, g.count, g.description]), [['R&D', 'r-d', 2, 'Research'], ['users', 'users', 2, ''], ['Docs', 'docs-2', 1, ''], ['overview', 'overview-2', 1, ''], ['R D', 'r-d-2', 1, ''], ['RBAC', 'rbac-2', 1, ''], ['\u7dd1\u8336', 'general', 1, ''], ['\u8336', 'general-2', 1, '']], 'every tab has its own address, and none takes one of the console\'s own');
+  same(schema.items.every(i => schema.groups.some(g => g.slug === i.groupSlug && g.name.toLowerCase() === i.group.toLowerCase())), true, 'and each panel says which is its tab');
 } finally { await s.stop(); }
 
 /* The cache in files: with their names, sizes and ends; what isn't an entry of it stays */

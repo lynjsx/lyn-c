@@ -75,6 +75,13 @@ void lyn_admin_slug(const char *in, char *out, size_t cap) {
     if (!w) snprintf(out, cap, "general");
 }
 
+/* One tab for "Users" and "users". To free */
+char *lyn_admin_group_key(const char *name) {
+    char *k = lyn_strdup(name);
+    for (char *p = k; *p; p++) *p = (char)tolower((unsigned char)*p);
+    return k;
+}
+
 /* "list_users", "adminKpis" -> "List Users", "Admin Kpis" */
 void lyn_admin_label(const char *in, char *out, size_t cap) {
     size_t w = 0;
@@ -303,6 +310,8 @@ static void serve_page(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttp
     LynVal *login = lyn_obj();
     lyn_obj_set(login, "studioUrl", w->dev ? lyn_str("/_lyn/studio") : lyn_null());
     lyn_obj_set(login, "devAccounts", dev_accounts(app, w));
+    char table[97];
+    if (w->dev && !w->guarded && !w->quick && lyn_app_accounts_table(app, table)) lyn_obj_set_bool(login, "openAtLocalhost", true);
     char *t = lyn_html_escape(title), *lj = lyn_script_json(login), *r = lyn_html_escape(reason ? reason : "");
     lyn_free(login);
     /* the last of each page isn't in the others, and then nothing is put in for it */
@@ -462,7 +471,7 @@ static void api_dev_login(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynH
             if (lyn_req_login(rc, a)) {
                 lyn_session_del(&rc->session, "_lyn_admin_mark");
                 lyn_session_set(&rc->session, "_lyn_admin_pwm", lyn_str(mark));
-                lyn_session_set(&rc->session, "_lyn_admin_quick", lyn_bool(true)); /* (see lyn_req_init) */
+                lyn_session_set(&rc->session, "_by", lyn_str("quick")); /* (see lyn_req_init) */
                 user = account_of(a);
             }
         }
@@ -538,6 +547,14 @@ static const char *input_for(const char *name, const char *type) {
 }
 
 /* ["a", "b"], {"a": "Label"} or [{"value": "a", "label": "Label"}] */
+/* What a <select> holds is text, whatever the app wrote */
+static LynVal *as_text(const LynVal *v) {
+    char *s = v ? lyn_to_cstr_alloc(v) : NULL;
+    LynVal *t = lyn_str(s ? s : "");
+    free(s);
+    return t;
+}
+
 static LynVal *options_of(const LynVal *v) {
     LynVal *out = lyn_arr();
     size_t n = !v ? 0 : v->type == LYN_ARR ? v->u.a.len : v->type == LYN_OBJ ? v->u.o.len : 0;
@@ -545,19 +562,15 @@ static LynVal *options_of(const LynVal *v) {
         const LynVal *x = v->type == LYN_ARR ? lyn_arr_get(v, i) : v->u.o.entries[i].val;
         LynVal *o = lyn_obj();
         if (v->type == LYN_OBJ) {
-            char *label = lyn_to_cstr_alloc(x);
             lyn_obj_set_str(o, "value", v->u.o.entries[i].key);
-            lyn_obj_set_str(o, "label", label);
-            free(label);
+            lyn_obj_set(o, "label", as_text(x));
         } else if (x->type == LYN_OBJ) {
             const LynVal *val = lyn_obj_get(x, "value"), *lab = lyn_obj_get(x, "label");
-            lyn_obj_set(o, "value", val ? lyn_clone(val) : lyn_str(""));
-            lyn_obj_set(o, "label", lab ? lyn_clone(lab) : val ? lyn_clone(val) : lyn_str(""));
+            lyn_obj_set(o, "value", as_text(val));
+            lyn_obj_set(o, "label", as_text(lab ? lab : val));
         } else {
-            char *label = lyn_to_cstr_alloc(x);
-            lyn_obj_set(o, "value", lyn_clone(x));
-            lyn_obj_set_str(o, "label", label);
-            free(label);
+            lyn_obj_set(o, "value", as_text(x));
+            lyn_obj_set(o, "label", as_text(x));
         }
         lyn_arr_push(out, o);
     }
@@ -570,7 +583,7 @@ static LynVal *zero_of(const char *type) {
 }
 
 /* One field of the form. type: int float bool string any, or NULL (an endpoint: the field says it). */
-static LynVal *param_of(const char *name, const char *type, const char *source, const LynVal *field, const char *item_type) {
+static LynVal *param_of(const char *name, const char *type, const char *source, const LynVal *field, const char *item_type, const LynVal *takes) {
     char label[128], step[8] = "";
     const char *in = lyn_obj_get_str(field, "type", ""), *input, *vt = type ? (strcmp(type, "any") == 0 ? "array" : type) : NULL;
     const LynVal *opts = lyn_obj_get(field, "options"), *v;
@@ -586,9 +599,11 @@ static LynVal *param_of(const char *name, const char *type, const char *source, 
     else if (strcmp(vt, "float") == 0) snprintf(step, sizeof(step), "any");
     lyn_admin_label(name, label, sizeof(label));
 
-    bool has_default = (v = lyn_obj_get(field, "default")) && v->type != LYN_NULL, path = strcmp(source, "path") == 0, file = strcmp(input, "file") == 0;
+    if (!(v = lyn_obj_get(field, "default"))) v = lyn_obj_get(takes, "default"); /* int days = 30 */
+    bool nullable = lyn_obj_get_bool(takes, "nullable", false), own = nullable || lyn_obj_get_bool(takes, "optional", false);
+    bool has_default = v && v->type != LYN_NULL, path = strcmp(source, "path") == 0, file = strcmp(input, "file") == 0;
     bool required = lyn_obj_has(field, "required") ? lyn_obj_get_bool(field, "required", false)
-                  : path || (!has_default && strcmp(vt, "bool") != 0 && !is_read(item_type) && strcmp(source, "query") != 0);
+                  : path || (!has_default && !own && strcmp(vt, "bool") != 0 && !is_read(item_type) && strcmp(source, "query") != 0);
     LynVal *p = lyn_obj();
     lyn_obj_set_str(p, "name", name);
     lyn_obj_set_str(p, "label", lyn_obj_get_str(field, "label", label));
@@ -596,8 +611,8 @@ static LynVal *param_of(const char *name, const char *type, const char *source, 
     lyn_obj_set_str(p, "input", input);
     lyn_obj_set_str(p, "source", file ? "file" : source);
     lyn_obj_set_bool(p, "required", required);
-    lyn_obj_set_bool(p, "nullable", false);
-    lyn_obj_set(p, "default", has_default ? lyn_clone(v) : required || file ? lyn_null() : zero_of(vt));
+    lyn_obj_set_bool(p, "nullable", nullable);
+    lyn_obj_set(p, "default", has_default ? lyn_clone(v) : required || file || own ? lyn_null() : zero_of(vt));
     lyn_obj_set_str(p, "placeholder", lyn_obj_get_str(field, "placeholder", ""));
     lyn_obj_set_str(p, "help", lyn_obj_get_str(field, "help", ""));
     lyn_obj_set(p, "options", options_of(opts));
@@ -730,12 +745,12 @@ static void add_item(Items *items, LynApp *app, const char *kind, const char *fn
 
     for (size_t i = 0; i < lyn_arr_len(ph); i++) {
         const char *name = lyn_as_str(lyn_arr_get(ph, i), "");
-        lyn_arr_push(params, param_of(name, NULL, "path", lyn_obj_get(fields, name), type));
+        lyn_arr_push(params, param_of(name, NULL, "path", lyn_obj_get(fields, name), type, NULL));
     }
     for (size_t i = 0; i < lyn_arr_len(takes); i++) {
         const LynVal *t = lyn_arr_get(takes, i);
         const char *name = lyn_obj_get_str(t, "name", "");
-        lyn_arr_push(params, param_of(name, lyn_obj_get_str(t, "type", "string"), "arg", lyn_obj_get(fields, name), type));
+        lyn_arr_push(params, param_of(name, lyn_obj_get_str(t, "type", "string"), "arg", lyn_obj_get(fields, name), type, t));
     }
     if (method || lyn_obj_get_bool(meta, "takesAll", false)) { /* C has no parameters to look at here: the fields say what it reads */
         const char *src = !method ? "arg" : strcmp(method, "GET") == 0 || strcmp(method, "DELETE") == 0 ? "query" : "body";
@@ -743,7 +758,7 @@ static void add_item(Items *items, LynApp *app, const char *kind, const char *fn
             const char *name = fields->u.o.entries[i].key;
             bool there = false;
             for (size_t k = 0; k < lyn_arr_len(ph); k++) there = there || strcmp(lyn_as_str(lyn_arr_get(ph, k), ""), name) == 0;
-            if (!there) lyn_arr_push(params, param_of(name, NULL, src, fields->u.o.entries[i].val, type));
+            if (!there) lyn_arr_push(params, param_of(name, NULL, src, fields->u.o.entries[i].val, type, NULL));
         }
     }
     bool upload = false, must = false;
@@ -753,11 +768,10 @@ static void add_item(Items *items, LynApp *app, const char *kind, const char *fn
         must = must || (lyn_obj_get_bool(p, "required", false) && (d->type == LYN_NULL || (d->type == LYN_STR && !d->u.s.len)));
     }
 
-    char id[900], slug[128], title[160], src[4300] = "";
+    char id[900], title[160], src[4300] = "";
     if (own >= 0) snprintf(id, sizeof(id), "registered:%s", lyn_obj_get_str(given, "id", ""));
     else if (method) snprintf(id, sizeof(id), "endpoint:%s:%s", method, path);
     else snprintf(id, sizeof(id), "%s:%s", kind, fn);
-    lyn_admin_slug(lyn_obj_get_str(a, "group", "General"), slug, sizeof(slug));
     lyn_admin_label(short_name(own >= 0 ? lyn_obj_get_str(given, "id", "") : fn), title, sizeof(title));
     if (own < 0) snprintf(src, sizeof(src), "%s:%d", lyn_paths_rel(app->paths, lyn_obj_get_str(meta, "file", "")), (int)lyn_obj_get_int(meta, "line", 1));
     else snprintf(src, sizeof(src), "%s", app->paths->bootstrap[0] ? lyn_paths_rel(app->paths, app->paths->bootstrap) : "admin_register()");
@@ -769,7 +783,7 @@ static void add_item(Items *items, LynApp *app, const char *kind, const char *fn
     lyn_obj_set_str(it, "id", id);
     lyn_obj_set_str(it, "kind", own >= 0 ? "admin_rpc" : kind); /* the page runs both the same way */
     lyn_obj_set_str(it, "group", lyn_obj_get_str(a, "group", "General"));
-    lyn_obj_set_str(it, "groupSlug", slug);
+    lyn_obj_set_str(it, "groupSlug", ""); /* known when all tabs are: name_tabs() */
     lyn_obj_set(it, "groupOrder", go ? lyn_clone(go) : lyn_null());
     lyn_obj_set_str(it, "type", type);
     lyn_obj_set_str(it, "title", *own_title ? own_title : title);
@@ -859,32 +873,61 @@ static int group_order(const void *x, const void *y) {
     return lyn_strcasecmp(lyn_obj_get_str(a, "name", ""), lyn_obj_get_str(b, "name", ""));
 }
 
+/* The addresses of the tabs. No two are the same, and none is one of the console's own: "R&D" and "R D", or two names without
+ * a Latin letter, would come to the same one. */
+static void name_tabs(LynVal *groups, LynVal *items) {
+    LynVal *taken = lyn_obj(), *slug_of = lyn_obj();
+    static const char *const OWN[] = {"overview", "rbac", "docs", NULL};
+    for (int i = 0; OWN[i]; i++) lyn_obj_set_bool(taken, OWN[i], true);
+    for (size_t i = 0; i < lyn_arr_len(groups); i++) {
+        LynVal *g = lyn_arr_get(groups, i);
+        char base[128], slug[160];
+        lyn_admin_slug(lyn_obj_get_str(g, "name", ""), base, sizeof(base));
+        snprintf(slug, sizeof(slug), "%s", base);
+        for (int n = 2; lyn_obj_has(taken, slug); n++) snprintf(slug, sizeof(slug), "%s-%d", base, n);
+        lyn_obj_set_bool(taken, slug, true);
+        lyn_obj_set_str(g, "slug", slug);
+        lyn_obj_set_str(slug_of, lyn_obj_get_str(g, "_key", ""), slug);
+        lyn_obj_del(g, "_key");
+    }
+    for (size_t i = 0; i < lyn_arr_len(items); i++) {
+        char *key = lyn_admin_group_key(lyn_obj_get_str(lyn_arr_get(items, i), "group", ""));
+        lyn_obj_set_str(lyn_arr_get(items, i), "groupSlug", lyn_obj_get_str(slug_of, key, ""));
+        free(key);
+    }
+    lyn_free(taken);
+    lyn_free(slug_of);
+}
+
 static void api_schema(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttpResponse *resp) {
     char title[200], table[97];
     Items items = discover(app);
-    LynVal *list = lyn_arr(), *by_type = lyn_obj(), *slugs = lyn_obj(), *groups = lyn_arr();
+    LynVal *list = lyn_arr(), *by_type = lyn_obj(), *tabs = lyn_obj(), *groups = lyn_arr();
     int64_t kinds[3] = {0, 0, 0};
     for (size_t i = 0; i < items.n; i++) {
         const Item *x = &items.v[i];
         if (!may_use(app, rc, w, x)) continue;
-        const char *type = lyn_obj_get_str(x->item, "type", ""), *kind = lyn_obj_get_str(x->item, "kind", ""), *slug = lyn_obj_get_str(x->item, "groupSlug", "");
+        const char *type = lyn_obj_get_str(x->item, "type", ""), *kind = lyn_obj_get_str(x->item, "kind", "");
+        char *key = lyn_admin_group_key(lyn_obj_get_str(x->item, "group", "General"));
         const LynVal *go = lyn_obj_get(x->item, "groupOrder");
         kinds[strcmp(kind, "endpoint") == 0 ? 0 : strcmp(kind, "rpc") == 0 ? 1 : 2]++;
         lyn_obj_set_int(by_type, type, lyn_obj_get_int(by_type, type, 0) + 1);
         int64_t order = lyn_obj_get_int(x->item, "order", 100);
-        LynVal *g = lyn_obj_get(slugs, slug);
+        LynVal *g = lyn_obj_get(tabs, key);
         if (!g) {
-            const LynVal *said = lyn_obj_get(app->admin_groups, slug);
+            const LynVal *said = lyn_obj_get(app->admin_groups, key);
             g = lyn_obj();
             lyn_obj_set_str(g, "name", lyn_obj_get_str(said, "name", lyn_obj_get_str(x->item, "group", "General")));
-            lyn_obj_set_str(g, "slug", slug);
+            lyn_obj_set_str(g, "slug", "");
+            lyn_obj_set_str(g, "_key", key);
             lyn_obj_set_str(g, "icon", lyn_obj_get_str(said, "icon", ""));
             if (said) lyn_obj_set_int(g, "order", lyn_obj_get_int(said, "order", 100));
             lyn_obj_set_str(g, "description", lyn_obj_get_str(said, "description", ""));
             lyn_obj_set_int(g, "count", 0);
             lyn_obj_set(g, "types", lyn_obj());
-            lyn_obj_set(slugs, slug, g);
+            lyn_obj_set(tabs, key, g);
         }
+        free(key);
         if (go->type == LYN_INT) { const LynVal *was = lyn_obj_get(g, "_go"); if (!was || was->u.i > go->u.i) lyn_obj_set_int(g, "_go", go->u.i); }
         if (!lyn_obj_has(g, "_io") || lyn_obj_get_int(g, "_io", 0) > order) lyn_obj_set_int(g, "_io", order);
         lyn_obj_set_int(g, "count", lyn_obj_get_int(g, "count", 0) + 1);
@@ -893,15 +936,16 @@ static void api_schema(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttp
         lyn_arr_push(list, lyn_clone(x->item));
     }
     items_free(&items);
-    for (size_t i = 0; i < slugs->u.o.len; i++) { /* admin_group() first, then the lowest groupOrder, then the lowest order */
-        LynVal *g = lyn_clone(slugs->u.o.entries[i].val);
+    for (size_t i = 0; i < tabs->u.o.len; i++) { /* admin_group() first, then the lowest groupOrder, then the lowest order */
+        LynVal *g = lyn_clone(tabs->u.o.entries[i].val);
         if (!lyn_obj_has(g, "order")) lyn_obj_set_int(g, "order", lyn_obj_get_int(g, "_go", lyn_obj_get_int(g, "_io", 100)));
         lyn_obj_del(g, "_go");
         lyn_obj_del(g, "_io");
         lyn_arr_push(groups, g);
     }
-    lyn_free(slugs);
+    lyn_free(tabs);
     if (lyn_arr_len(groups) > 1) qsort(groups->u.a.items, groups->u.a.len, sizeof(LynVal *), group_order);
+    name_tabs(groups, list);
     console_title(app, title, sizeof(title));
 
     LynVal *out = ok_obj(), *counts = lyn_obj();
@@ -946,6 +990,7 @@ static LynVal *value_of(const LynVal *p, const LynVal *v, LynVal *errors) {
     char msg[200];
     if (!v || v->type == LYN_NULL || (v->type == LYN_STR && !v->u.s.len && (strcmp(t, "string") != 0 || lyn_obj_get_bool(p, "required", false)))) {
         if (d && d->type != LYN_NULL) return lyn_clone(d);
+        if (lyn_obj_get_bool(p, "nullable", false)) return lyn_null();
         if (!lyn_obj_get_bool(p, "required", false)) return zero_of(t);
         snprintf(msg, sizeof(msg), "%s is required.", lyn_obj_get_str(p, "label", name));
         field_error(errors, name, msg);
@@ -1030,7 +1075,11 @@ static void api_invoke(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttp
     for (size_t i = 0; i < lyn_arr_len(params); i++) {
         const LynVal *p = lyn_arr_get(params, i);
         const char *name = lyn_obj_get_str(p, "name", "");
-        lyn_obj_set(args, name, value_of(p, lyn_obj_get(sent, name), errors));
+        const LynVal *takes = lyn_obj_get(it->meta, "params"), *v = lyn_obj_get(sent, name), *d = lyn_obj_get(p, "default");
+        bool empty = !v || v->type == LYN_NULL || (v->type == LYN_STR && !v->u.s.len), own = false;
+        for (size_t k = 0; empty && !lyn_obj_get_bool(p, "required", false) && d->type == LYN_NULL && k < lyn_arr_len(takes); k++)
+            own = own || (strcmp(lyn_obj_get_str(lyn_arr_get(takes, k), "name", ""), name) == 0 && lyn_obj_get_bool(lyn_arr_get(takes, k), "optional", false));
+        if (!own) lyn_obj_set(args, name, value_of(p, v, errors)); /* else the function says itself what it is */
     }
     if (errors->u.o.len) {
         status = 422;
@@ -1114,15 +1163,21 @@ static void route(LynApp *app, LynReqCtx *rc, LynAdminWho *w, LynHttpResponse *r
 
     /* 1. Host, against DNS rebinding; 2. while developing this computer only, not through a proxy or from another site */
     if (!host_ok(app, rc, token, resp)) return;
-    w->dev = !prod && lyn_http_is_this_computer(rc->req);
+    const char *why = "";
+    char no[480];
+    w->dev = !prod && lyn_http_is_this_computer_as(app, "LYN_ADMIN_HOSTS", rc->req, &why);
     if (!w->guarded) {
-        if (!w->dev) { lyn_admin_fail(resp, 403, "Lyn Admin is restricted to localhost while developing, until LYN_ADMIN_PASSWORD is set"); return; }
+        if (!w->dev) {
+            snprintf(no, sizeof(no), "Lyn Admin is restricted to localhost while developing, until LYN_ADMIN_PASSWORD is set: %s", why);
+            lyn_admin_fail(resp, 403, no);
+            return;
+        }
         if (lyn_http_is_cross_site(rc->req)) {
             lyn_admin_fail(resp, 403, "Lyn dev tools do not answer requests from other sites. Open the URL directly.");
             return;
         }
     }
-    w->quick = !w->guarded && lyn_quick_sign_in(app, rc->req);
+    w->quick = !w->guarded && lyn_http_quick_sign_in(app, rc->req);
 
     /* 3. and 4. signing in needs no session */
     if (strcmp(path, "/login") == 0) {
@@ -1158,11 +1213,6 @@ static void route(LynApp *app, LynReqCtx *rc, LynAdminWho *w, LynHttpResponse *r
         else if (!backend) serve_page(app, rc, w, resp, 403, "admin-forbidden.html", NO_BACKEND);
         else if (member) serve_page(app, rc, w, resp, 403, "admin-forbidden.html", "The account you are signed in with is no administrator's.");
         else serve_page(app, rc, w, resp, 200, "admin-login.html", NULL);
-        return;
-    }
-    /* nothing asks who it is: then only the developer, who asks for this computer by its own name */
-    if (!w->user && !lyn_quick_sign_in(app, rc->req)) {
-        lyn_admin_fail(resp, 403, "This app has no accounts and no LYN_ADMIN_PASSWORD, so Lyn Admin only opens at localhost, 127.0.0.1 or [::1], without a proxy or a tunnel in between");
         return;
     }
     w->unlimited = !w->account || admin_role(lyn_obj_get_str(w->account, "role", "")) || account_can(app, w->account, "*");

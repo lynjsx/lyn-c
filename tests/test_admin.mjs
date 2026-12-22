@@ -161,8 +161,8 @@ try {
   same((await ask(s, '/_lyn/admin', { method: 'POST', headers: { Cookie: ada } })).headers.allow, 'GET, HEAD', 'no POST to the page');
 
   /* ---------------- who may ask ---------------- */
-  for (const host of ['localhost', 'LOCALHOST:8080', 'app.localhost', '127.0.0.1:1', '[::1]:80', '192.168.1.9', 'admin.test:99', 'other.test']) same((await get('schema', ada, { Host: host })).status, 200, `Host: ${host}`);
-  for (const host of ['evil.test', 'localhost.evil.test', 'admin.test.evil.test']) { const r = await get('schema', ada, { Host: host }); same([r.status, r.json?.ok, typeof r.json?.error], [403, false, 'string'], `Host: ${host} is refused`); }
+  for (const host of ['localhost', 'LOCALHOST:8080', 'app.localhost', '127.0.0.1:1', '[::1]:80', 'admin.test:99', 'other.test']) same((await get('schema', ada, { Host: host })).status, 200, `Host: ${host}`);
+  for (const host of ['evil.test', '192.168.1.9', 'localhost.evil.test', 'admin.test.evil.test']) { const r = await get('schema', ada, { Host: host }); same([r.status, r.json?.ok, typeof r.json?.error], [403, false, 'string'], `Host: ${host} is refused`); }
   const ALL = [['GET', 'schema'], ['GET', 'docs'], ['GET', 'rbac'], ['GET', 'rbac/inspect?userId=1'], ['POST', 'invoke'], ['POST', 'rbac/roles'], ['DELETE', 'rbac/roles'], ['POST', 'rbac/groups'],
     ['DELETE', 'rbac/groups'], ['POST', 'rbac/permissions'], ['DELETE', 'rbac/permissions']];
   for (const [m, a] of ALL) {
@@ -280,7 +280,7 @@ try {
   /* ---------------- Access Control ---------------- */
   const { json: rbac } = await get('rbac', ada);
   shape(rbac, { ok: 'boolean', dbAvailable: 'boolean', permissions: [{ key: 'string', label: 'string', category: 'string', description: 'string', isCustom: 'boolean', sources: 'object' }],
-    roles: [{ id: 'number', name: 'string', slug: 'string', description: 'string', permissions: 'object', permissionCount: 'number', groupIds: 'object', groupCount: 'number' }], groups: 'object', users: [{ id: 'string', name: 'string', email: 'string', role: 'string' }] }, 'rbac');
+    roles: [{ id: 'number', name: 'string', slug: 'string', description: 'string', isSystem: 'boolean', permissions: 'object', permissionCount: 'number', groupIds: 'object', groupCount: 'number' }], groups: 'object', users: [{ id: 'string', name: 'string', email: 'string', role: 'string' }] }, 'rbac');
   same(Object.keys(rbac.users[0]), ['id', 'name', 'email', 'role'], 'accounts without anything else of their row');
   const perm = key => rbac.permissions.find(p => p.key === key);
   same([perm('teas.view').category, perm('teas.view').description, perm('teas.view').sources.map(x => [x.kind, x.component, x.file, typeof x.line]).sort()],
@@ -295,8 +295,8 @@ try {
   shape(g1.json, { ok: 'boolean', group: { id: 'number', name: 'string', slug: 'string', description: 'string', roleIds: ['number'], memberIds: ['string'], roles: [{ id: 'number', slug: 'string', name: 'string', permissionCount: 'number' }], effectivePermissions: ['string'], memberCount: 'number' } }, 'rbac/groups');
   const inspect = async (id, check_ = '') => (await get(`rbac/inspect?userId=${id}${check_ ? `&check=${encodeURIComponent(check_)}` : ''}`, ada)).json;
   const seen = await inspect(2, 'reports.sales|nothing');
-  shape(seen, { ok: 'boolean', user: { id: 'string', name: 'string', email: 'string', role: 'string' }, roles: [{ id: 'number', slug: 'string', name: 'string', sources: ['string'], permissions: ['string'] }], groups: [{ id: 'number', slug: 'string', name: 'string' }], effectivePermissions: ['string'], check: { key: 'string', allowed: 'boolean' } }, 'rbac/inspect');
-  same([seen.user, seen.roles[0].sources, seen.check, seen.effectivePermissions.includes('teas.view')], [{ id: '2', name: 'Mia', email: 'mia@example.com', role: 'member' }, ['group: Night Shift'], { key: 'reports.sales|nothing', allowed: true }, true], 'what Mia may do');
+  shape(seen, { ok: 'boolean', user: { id: 'string', name: 'string', email: 'string', role: 'string' }, roles: [{ id: 'number', slug: 'string', name: 'string', sources: ['string'], permissions: ['string'] }], groups: [{ id: 'number', slug: 'string', name: 'string' }], permissions: ['string'], check: { key: 'string', allowed: 'boolean' } }, 'rbac/inspect');
+  same([seen.user, seen.roles[0].sources, seen.check, seen.permissions.includes('teas.view')], [{ id: '2', name: 'Mia', email: 'mia@example.com', role: 'member' }, ['group: Night Shift'], { key: 'reports.sales|nothing', allowed: true }, true], 'what Mia may do');
   same([(await get('rbac/inspect', ada)).status, (await inspect(1)).check], [400, undefined], 'whom?');
   const moved = await role({ id: rid, name: 'Auditor', slug: 'auditor', permissions: ['teas.view'] });
   same([moved.json.role.id, moved.json.role.slug, (await inspect(2)).roles.map(r => r.slug)], [rid, 'auditor', ['auditor']], 'a role with another slug stays with its groups');
@@ -305,6 +305,13 @@ try {
   await group({ id: g1.json.group.id, name: 'Night Shift', roleIds: [big.id], memberIds: ['2'] });
   same([(await inspect(2, 'teas.pour')).check.allowed, (await inspect(2, 'teas.burn')).check.allowed], [true, false], 'what code denies to a role stays denied after it is saved here');
   same([(await group({ id: g1.json.group.id, name: 'N', roleIds: [12345] })).status, (await group({ name: 'night shift' })).status, (await group({ id: 77, name: 'x' })).status], [422, 422, 422], 'what can\'t be a group');
+  const before = (await get('rbac', ada)).json.groups;
+  for (const bad of [12345, 0, -1, String(rid) + 'x', ` ${rid}`, `+${rid}`, 'abc', '', '99999999999999999999', 9007199254740993, '__proto__']) {
+    const r = await group({ id: g1.json.group.id, name: 'Changed', roleIds: [rid, bad], memberIds: [] }), made = await group({ name: `With ${bad}`, roleIds: [bad] });
+    check(r.status === 422 && made.status === 422 && r.json.ok === false && /^Role #.* not found\.$/.test(r.json.error), `a role that isn't there: ${JSON.stringify(bad)}`, `${r.status} ${r.text} ${made.status} ${made.text}`);
+  }
+  same((await get('rbac', ada)).json.groups, before, 'and no group was changed or made');
+  same((await group({ id: g1.json.group.id, name: 'Night Shift', roleIds: [String(big.id)], memberIds: ['2'] })).json?.group?.roleIds, [big.id], 'an id as text is one');
   const custom = await post('rbac/permissions', { key: ' Billing.Export_Invoices ', category: 'Money' }, ada);
   same([custom.json.permission.key, custom.json.permission.label, custom.json.permission.category, custom.json.permission.isCustom, custom.json.permission.sources[0].kind], ['billing.export_invoices', 'Billing — Export Invoices', 'Money', true, 'custom'], 'a permission of its own');
   for (const key of ['', 'has space', '*', '.x', 'a|b', '<b>', 'x'.repeat(200)]) same((await post('rbac/permissions', { key }, ada)).status, 422, `no permission: ${key.slice(0, 12) || 'nothing'}`);

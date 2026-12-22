@@ -153,16 +153,25 @@ An app without accounts, or a second way in, has one name and password in `.env`
 | `LYN_ADMIN_PASSWORD` | or the password itself |
 | `LYN_ADMIN_EMAIL`, `LYN_ADMIN_USER` | the name; else `admin` |
 | `LYN_ADMIN_TOKEN` | for scripts: requests with it in the header `X-Lyn-Admin-Token` count as an administrator's; 32 characters or more |
-| `LYN_ADMIN_HOSTS` | names the console answers to, `office.example.com`; without it, every name on a live site, and while developing only `localhost`, `*.localhost` and IP addresses |
+| `LYN_ADMIN_HOSTS` | names the console answers to, `office.example.com`; without it, every name on a live site, and while developing only `localhost`, `*.localhost` and IP addresses (without a password only this computer's) |
 
 While a password is set there, the sign-in page takes only that one.
 
-**In development, an app that has neither accounts nor a password in `.env` is open to a browser on this computer**, at
-`localhost`, `127.0.0.1` or `[::1]`. Every other app asks, also in development.
+**In development, an app that has neither accounts nor a password in `.env` is open to a browser on this computer.** Every other
+app asks, also in development and at this computer: a password there lets nobody in without it, you neither.
 
-While no password is set in `.env`, the sign-in page at `localhost` lists the administrators' accounts, and one click signs in.
-That is for the developer only: not at another name, also not one of `LYN_ADMIN_HOSTS`, and not through a proxy or a tunnel (which
-[Studio](studio.md#who-can-open-it) refuses, too). Such a session ends when it comes from elsewhere, and when a password is set.
+While no password is set in `.env`, the sign-in page lists the administrators' accounts, and one click signs in. That is for the
+developer only:
+
+- The address in the browser is `localhost`, `*.localhost`, `127.0.0.1` or `[::1]`. A name in `LYN_ADMIN_HOSTS` doesn't count, since
+  it may be a tunnel's; the page then says to open it at `localhost`.
+- The request comes from this computer, and not for the visitor of a tunnel or proxy, except those that
+  [Lyn can't tell from you](security.md#while-developing).
+
+Such a session ends when it comes from elsewhere, when the account changes, and when a password is set.
+
+To show somebody the console of your computer, set `LYN_ADMIN_PASSWORD`, the tunnel's name in `LYN_ADMIN_HOSTS`, and use an HTTP
+tunnel, such as `ngrok http` or `cloudflared`.
 
 Being in the console isn't enough to run something: `@Auth`, `@Permission`, `@RateLimit` and `ability` of each function count here
 too, for administrators as for everybody, and what somebody may not run they don't see. Give the role what it needs:

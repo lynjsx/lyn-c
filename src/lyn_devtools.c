@@ -324,13 +324,13 @@ char *lyn_script_json(const LynVal *v) {
 }
 
 /* =========================================================================
- * Host, Origin and peer
+ * Host and Origin (who is at this computer: lyn_http_is_this_computer)
  * ========================================================================= */
 
 void lyn_host_name(const char *host, char *out, size_t cap) {
     size_t w = 0;
     out[0] = '\0';
-    if (!host) return;
+    if (!host || strlen(host) >= cap) return; /* no name is that long, and a piece of it is another name */
     while (*host == ' ') host++;
     if (*host == '[') {
         const char *close = strchr(host, ']');
@@ -352,16 +352,6 @@ bool lyn_host_is_local_name(const char *name) {
     if (strcmp(name, "localhost") == 0 || (n > 10 && strcmp(name + n - 10, ".localhost") == 0)) return true;
     unsigned char buf[16];
     return inet_pton(AF_INET, name, buf) == 1 || inet_pton(AF_INET6, name, buf) == 1;
-}
-
-bool lyn_host_is_this_computer(const char *name) {
-    size_t n = strlen(name);
-    unsigned char b4[4], b6[16];
-    if (strcmp(name, "localhost") == 0 || (n > 10 && strcmp(name + n - 10, ".localhost") == 0)) return true;
-    if (inet_pton(AF_INET, name, b4) == 1) return b4[0] == 127;
-    if (inet_pton(AF_INET6, name, b6) != 1) return false;
-    static const unsigned char LOOP[16] = {[15] = 1}, MAPPED[12] = {[10] = 0xFF, [11] = 0xFF};
-    return memcmp(b6, LOOP, 16) == 0 || (memcmp(b6, MAPPED, 12) == 0 && b6[12] == 127);
 }
 
 bool lyn_host_in_env_list(const LynApp *app, const char *env_key, const char *name) {
@@ -422,16 +412,6 @@ bool lyn_origin_mismatch(const LynVal *req) {
     return strcmp(oh, hh) != 0 || op != hp;
 }
 
-bool lyn_quick_sign_in(const LynApp *app, const LynVal *req) {
-    if (!app || lyn_env_is_prod(&app->env) || *lyn_env_get(&app->env, "LYN_ADMIN_PASSWORD_HASH", "") || *lyn_env_get(&app->env, "LYN_ADMIN_PASSWORD", "")) return false;
-    if (!lyn_http_is_this_computer(req)) return false;
-    const char *host = lyn_http_header(lyn_obj_get(req, "headers"), "Host");
-    if (!host || !*host) return false;
-    char name[256];
-    lyn_host_name(host, name, sizeof(name));
-    return lyn_host_is_this_computer(name);
-}
-
 /* =========================================================================
  * What a call sends
  * ========================================================================= */
@@ -466,8 +446,6 @@ bool lyn_body_flag(const LynVal *body, const char *key, char *err, size_t cap) {
     const LynVal *v = lyn_obj_get(body, key);
     if (!v || v->type == LYN_NULL) return false;
     if (v->type == LYN_BOOL) return v->u.b;
-    if (v->type == LYN_INT && (v->u.i == 0 || v->u.i == 1)) return v->u.i == 1;
-    if (v->type == LYN_STR && (!v->u.s.len || strcmp(v->u.s.ptr, "0") == 0 || strcmp(v->u.s.ptr, "1") == 0)) return v->u.s.len && *v->u.s.ptr == '1';
     if (!*err) snprintf(err, cap, "\"%s\" has to be true or false", key);
     return false;
 }

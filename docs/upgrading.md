@@ -1,6 +1,6 @@
 # Changes for existing apps
 
-## After 0.2.0
+## After 0.3.1
 
 **An app from before starts as it is.** Where it has an old name, the server says once what the new one is.
 
@@ -35,12 +35,11 @@ rm -r data                            # the rest is mail.log and the cache
 
 The **Admin Console** and **Studio** are new:
 
-- The console asks everybody to sign in when the app has accounts, also in development on this computer. Give an account the
-  role `admin`, or set `LYN_ADMIN_PASSWORD_HASH`: see [Who gets in](admin.md#who-gets-in).
-- The sign-in with one click, while developing, now only works at `localhost`, `127.0.0.1` or `[::1]`, without a tunnel. Did you
-  ever open the development server through a tunnel? Then end the sessions it gave out: `sqlite3 database/app.sqlite "DELETE FROM
-  lyn_sessions"`. A new `APP_KEY` does the same.
-- While developing, `LYN_ADMIN_PASSWORD` no longer opens the console to every name: allow yours with `LYN_ADMIN_HOSTS=shop.test`.
+- **The console asks everybody to sign in when the app has accounts or a password in `.env`, also at this computer while developing.**
+  Until 0.3.1 it was open to you there, whatever was set. Give an account the role `admin`, or set `LYN_ADMIN_PASSWORD_HASH`:
+  see [Who gets in](admin.md#who-gets-in).
+- While developing, `LYN_ADMIN_PASSWORD` no longer opens the console to every name: allow yours, or a tunnel's, with
+  `LYN_ADMIN_HOSTS=shop.test`.
 - `@Permission` above an `@Admin` function counts for administrators too. Give the role what it needs:
   `lyn_perms_grant_role(app->perms, "admin", "*")`.
 - Endpoints below `/api/admin`, and functions with `@Auth("admin")` that a page calls, are in the console without `@Admin`.
@@ -50,6 +49,14 @@ The **Admin Console** and **Studio** are new:
   `Page_csv` for that.
 - `POST /_lyn/admin/api/call` is `POST /_lyn/admin/api/invoke` with `{"id": "...", "args": {...}}`, for scripts that use
   `LYN_ADMIN_TOKEN`.
+
+## 0.3.1
+
+- **Studio, reloading, the open Admin Console and `is_dev()`** are off for the visitors of every tunnel and proxy that says for whom
+  it asks: [while developing](security.md#while-developing).
+- **While developing everybody signs in once more:** older sessions don't say how they were made. In production they go on.
+- **Only if your own code calls `lyn_http_handle`:** give the request the address that connected, as `"peer"`. Without it the
+  tools refuse. `"ip"` isn't enough.
 
 ## 0.1.0
 

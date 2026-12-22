@@ -44,9 +44,15 @@ const char *lyn_http_header(const LynVal *headers, const char *name);
 /* Was this sent on behalf of another site? (Sec-Fetch-Site, Origin against Host) */
 bool lyn_http_is_cross_site(const LynVal *req);
 
-/* The peer is this computer, and no header says that it only passes the request on. A connection from 127.0.0.1 alone
- * proves nothing: a tunnel or a proxy on this computer connects from there for somebody anywhere. */
-bool lyn_http_is_this_computer(const LynVal *req);
+/* Does this request come from this computer, not through a proxy or tunnel for somebody else, and ask for it by a name of
+ * its own (localhost, *.localhost, 127.0.0.1, [::1])? *why says why not. "peer" is the address that connected. */
+bool lyn_http_is_this_computer(const LynVal *req, const char **why);
+/* The same rule, and a name counts too that the developer allows in .env (key: LYN_STUDIO_HOSTS or LYN_ADMIN_HOSTS) */
+bool lyn_http_is_this_computer_as(const LynApp *app, const char *key, const LynVal *req, const char **why);
+#define LYN_WHY_NAME "only as localhost" /* why, when nothing but the name is wrong */
+
+/* May it sign in to the Admin Console with one click, without a password? */
+bool lyn_http_quick_sign_in(const LynApp *app, const LynVal *req);
 
 /* May this request use the development tools? *why says why not */
 bool lyn_http_dev_allowed(const LynApp *app, const LynVal *req, const char **why);
@@ -67,7 +73,8 @@ void       lyn_server_stop(LynServer *srv);
 
 /* Forward hooks implemented in lyn_admin.c and lyn_studio.c */
 bool lyn_admin_handle(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp);
-void lyn_admin_slug(const char *group, char *out, size_t cap); /* "Billing Ops" -> "billing-ops": two groups with the same one are one */
+void lyn_admin_slug(const char *group, char *out, size_t cap); /* "Billing Ops" -> "billing-ops" */
+char *lyn_admin_group_key(const char *name); /* one tab for "Users" and "users"; to free */
 bool lyn_studio_handle(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp);
 
 #ifdef __cplusplus
