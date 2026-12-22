@@ -746,7 +746,7 @@ static void api_cache(LynApp *app, LynHttpResponse *resp) {
     lyn_obj_set_bool(o, "listed", list != NULL);
     lyn_obj_set(o, "entries", list ? list : lyn_arr());
     lyn_obj_set_int(o, "now", (int64_t)time(NULL));
-    lyn_obj_set(o, "error", lyn_null());
+    lyn_obj_set(o, "error", list ? lyn_null() : lyn_str("Redis doesn't answer, or refuses to list its keys: see REDIS_HOST and REDIS_PORT in .env"));
     reply(resp, 200, o);
 }
 

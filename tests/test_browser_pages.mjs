@@ -120,7 +120,7 @@ else {
     await studio.js(`document.getElementById('crud-model').value = 'users'; generateCrudUi()`);
     await studio.until(`document.getElementById('crud-out').innerText.includes('"/users"')`, 'Studio makes a page for a table');
     const made = fs.readFileSync(path.join(dir, 'ui/pages/users.lync'), 'utf8');
-    check(made.includes('row.name') && !made.includes('password'), 'without its secret columns', made);
+    check(made.includes('{r.name}') && !made.includes('password'), 'without its secret columns', made);
     const table = await browser.page();
     for (let i = 0; i < 100; i++) { await table.go(`${base}/users`); if ((await table.js('document.body.innerText')).includes('mia@x.y')) break; await sleep(100); }
     check((await table.js('document.body.innerText')).includes('mia@x.y'), 'which works at once', await table.js('document.body.innerText'));
