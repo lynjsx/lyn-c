@@ -26,6 +26,7 @@ In a job a mail that fails is tried again, and no visitor waits for the mail ser
 | `log` | the file `.lyn-cache/mail.log`; the default in development |
 | `smtp` | a relay |
 | `none` | nowhere, and `mail_send` is false; the default in production |
+| `fake` | nowhere, and `mail_send` is true; for tests |
 
 ```ini
 MAIL_DRIVER=smtp
@@ -35,5 +36,7 @@ SMTP_PORT=25
 ```
 
 There is no TLS and no sign-in to the mail server. Use a relay on this computer or network, such as Postfix, that sends it on.
+
+While developing, [Studio](studio.md#activity) shows the last mails under **Activity**, also those that failed.
 
 Mails are plain text. An address or subject with a line break in it is refused.

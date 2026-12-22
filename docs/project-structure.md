@@ -25,7 +25,7 @@ my-app/
 ```
 
 What the app writes while it runs is made when it is needed: `storage/` for [files](storage.md), `.lyn-cache/` for what was
-compiled, the [cache](cache.md) and `mail.log`.
+compiled, the [cache](cache.md), `mail.log` and what [Studio](studio.md#activity) keeps.
 
 Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/` for a team's feature. Every `.lync` file under a
 source folder belongs to the project. C that isn't UI is in `app/`: every `.c` file there is compiled with the app, and every

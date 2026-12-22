@@ -480,7 +480,14 @@ int main(void) {
         snprintf(p, sizeof(p), "%s/mail.log", app->paths->cache);
         lyn_mkdir_p(app->paths->cache);
         lyn_mailer_init_log(&app->mailer, p);
+        char on[PATH_MAX + 64];
+        snprintf(on, sizeof(on), "%s/studio/on.json", app->paths->cache);
+        app->env.is_prod = true;
         lyn_activity_renew(app);
+        CHECK(access(on, F_OK) != 0, "Nobody uses Studio in production");
+        app->env.is_prod = false;
+        lyn_activity_renew(app);
+        CHECK(access(on, F_OK) == 0 && !lyn_activity_run_start(app, 0), "Nor is a run written down by a program that isn't one of lync's commands");
         CHECK(lyn_mailer_send(&app->mailer, "a@example.com", "b@example.com", "Early", "x", false), "sent");
         LynVal *v = activity(app, "mail", "", &status);
         CHECK(lyn_arr_len(lyn_obj_get(v, "messages")) == 0, "A program that isn't one of lync's commands, such as a test, keeps no mail");

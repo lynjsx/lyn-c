@@ -441,7 +441,7 @@ try {
 // ---------------------------------------------------------------------------------------------------------------------
 const kept = () => all(studio(dir, 'mail')).filter(f => f.endsWith('.json')).length;
 const mailed = async subject => (await call('/api/mail', { to: 'ann@example.com', subject, text: 'x' })).json;
-const on = (until, machine = hostname()) => { fs.mkdirSync(studio(dir), { recursive: true, mode: 0o700 }); fs.chmodSync(studio(dir), 0o700); fs.writeFileSync(studio(dir, 'on.json'), JSON.stringify({ machine, until }), { mode: 0o600 }); };
+const on = (until, machine = hostname(), where = studio(dir)) => { fs.mkdirSync(where, { recursive: true, mode: 0o700 }); fs.chmodSync(where, 0o700); fs.writeFileSync(path.join(where, 'on.json'), JSON.stringify({ machine, until }), { mode: 0o600 }); };
 const now = () => Math.floor(Date.now() / 1000);
 const work = async subject => { await sql(dir, `INSERT INTO lyn_jobs SELECT * FROM lyn_jobs WHERE 0`); await call('/api/push', { job: 'letter', subject }); return (await run(['queue:work', dir, '--once'])).out; };
 
@@ -489,9 +489,10 @@ try {
   same([nightly.status, (await get('schedules')).json.tasks[0].lastRun], ['ran', null], 'a task runs without being written down');
   fs.rmSync(studio(dir));
   fs.mkdirSync(path.join(dir, 'elsewhere'), { mode: 0o700 });
+  on(now() + 1000, hostname(), path.join(dir, 'elsewhere'));
   fs.symlinkSync(path.join(dir, 'elsewhere'), studio(dir));
   await mailed('Nine');
-  same(fs.readdirSync(path.join(dir, 'elsewhere')), [], 'nor through a link to somewhere else');
+  same(fs.readdirSync(path.join(dir, 'elsewhere')), ['on.json'], 'nor through a link to somewhere else');
   fs.unlinkSync(studio(dir));
 } finally { await s.stop(); }
 for (const [name, env, status] of [['in production', { APP_ENV: 'production' }, 404], ['with the mailer of tests', { MAIL_DRIVER: 'fake' }, 200]]) {
