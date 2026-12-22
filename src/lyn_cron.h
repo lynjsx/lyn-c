@@ -2,6 +2,7 @@
 #define LYN_CRON_H
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <time.h>
 
 #ifdef __cplusplus
