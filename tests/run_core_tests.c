@@ -569,6 +569,12 @@ int main(void) {
         t = lyn_obj_get(lyn_arr_get(lyn_obj_get(v, "tasks"), 0), "lastRun");
         CHECK(lyn_obj_get_double(t, "durationMs", 0) == 2.5 && strcmp(lyn_obj_get_str(t, "error", ""), "pwd=" M) == 0, "the next one is");
         lyn_free(v);
+        /* One that this process runs, without a file that says so (its folder can't be used, or nothing is kept) */
+        CHECK(lyn_schedule_take(&app->schedule, 0) && !lyn_schedule_take(&app->schedule, 0), "a task runs once at a time");
+        v = activity(app, "schedules", "", &status);
+        CHECK(lyn_obj_get_bool(lyn_arr_get(lyn_obj_get(v, "tasks"), 0), "running", false), "it is shown as running all the same");
+        lyn_free(v);
+        lyn_schedule_release(&app->schedule, 0);
         int one = lyn_activity_run_lock(app, 0), two = lyn_activity_run_lock(app, 0);
         CHECK(one >= 0 && two == -1, "one Run now at a time");
         close(one);
