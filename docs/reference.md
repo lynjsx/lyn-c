@@ -46,7 +46,7 @@ request: don't free them. `NULL` is fine where a `LynVal *` is taken.
 | `req_body()` | JSON, or the fields of a form |
 | `req_files()` | [files of a form](forms.md#files) |
 | `lyn_throw(status, message)` | fail; write `return` after it |
-| `is_dev()` | a request from this computer while developing |
+| `is_dev()` | a request from this computer while developing, [not through a tunnel](security.md#while-developing) |
 
 ## Database
 
