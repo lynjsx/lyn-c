@@ -22,7 +22,7 @@ examples, and tells for every item of your app why it is there.
 
 | `type` | shows |
 |---|---|
-| `table` | a list of rows, to search and sort |
+| `table` | a list of rows, to search, sort and save as CSV |
 | `stats` | `{"members": 7}`: a figure for each field |
 | `detail` | one row, or an object: a line for each field |
 | `chart` | `[{"label": "Mon", "value": 5}]` |

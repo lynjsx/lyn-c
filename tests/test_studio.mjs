@@ -76,6 +76,9 @@ fs.writeFileSync(hub, JSON.stringify({
   [`https://raw.githubusercontent.com/lynjsx/c-components/${SHA}/price/PriceTag.lync`]: CARD,
   [`https://raw.githubusercontent.com/lynjsx/c-components/${SHA}/price/Demo.lync`]: DEMO,
   [`https://raw.githubusercontent.com/lynjsx/c-components/${SHA}/price/README.md`]: '# PriceTag\n',
+  [`https://raw.githubusercontent.com/lynjsx/c-components/${SHA}/price/Env.lync`]: DEMO.replace('return <div>', 'const char *secret = getenv("SECRET_OF_THE_SHELL");\n    printf("said aloud\\n");\n    return <div data-secret={secret ? secret : "none"}>'),
+  [`https://raw.githubusercontent.com/lynjsx/c-components/${SHA}/price/Crash.lync`]: DEMO.replace('return <div>', 'volatile int *nowhere = NULL;\n    *nowhere = 1;\n    return <div>'),
+  [`https://raw.githubusercontent.com/lynjsx/c-components/${SHA}/price/Wrong.lync`]: DEMO.replace('<h1>', '<h2>'),
   'https://api.github.com/repos/some/tree/commits/dev': JSON.stringify({ sha: 'b'.repeat(40) }),
   [`https://api.github.com/repos/some/tree/git/trees/${'b'.repeat(40)}?recursive=1`]: JSON.stringify({ tree: [
     { type: 'blob', path: 'components/forms/DatePick/component/DatePick.lync' }, { type: 'blob', path: 'components/forms/DatePick/docs/README.md' },
@@ -87,7 +90,7 @@ require('fs').appendFileSync(${JSON.stringify(path.join(dir, 'asked.txt'))}, url
 process.stdout.write((hub[url] ?? '{"message":"Not Found"}') + '\\n' + (url in hub ? 200 : 404));
 `, { mode: 0o755 });
 
-const s = await serve(dir, PORT, { env: { PATH: `${bin}:${process.env.PATH}`, LYN_JOBS: 'off', LYN_STUDIO_HOSTS: 'studio.test, other.test' } });
+const s = await serve(dir, PORT, { env: { PATH: `${bin}:${process.env.PATH}`, LYN_JOBS: 'off', LYN_STUDIO_HOSTS: 'studio.test, other.test', SECRET_OF_THE_SHELL: 'known' } });
 const API = '/_lyn/studio/api/', X = { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json' };
 const get = (action, headers = {}) => ask(s, API + action, { headers });
 const post = (action, body = {}, headers = {}) => ask(s, API + action, { method: 'POST', headers: { ...X, ...headers }, body: JSON.stringify(body) });
@@ -203,7 +206,10 @@ same((await get('db/rows?table=teas&perPage=5000')).json.perPage, 100, 'at most 
 same([(await get('db/rows?table=nope')).status, (await get('db/rows?table=lyn_sessions')).status, (await get(`db/rows?table=${encodeURIComponent('teas" --')}`)).status], [404, 403, 404], 'no other table, and nobody\'s session');
 const sel = (await post('db/query', { sql: 'SELECT sku, price FROM teas ORDER BY sku' })).json;
 same([sel.type, sel.rows, sel.count, typeof sel.durationMs], ['select', [{ sku: 'assam', price: 3.9 }, { sku: 'sencha', price: 4.5 }], 2, 'number'], 'a SELECT');
-same((await post('db/query', { sql: 'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500) SELECT i FROM n' })).json.rows.length, 200, 'the first 200 rows');
+const many = (await post('db/query', { sql: 'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500) SELECT i FROM n' })).json;
+same([many.rows.length, many.count], [200, 500], 'the first 200 rows, and how many there are');
+const endless = await post('db/query', { sql: 'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n' });
+same([endless.status, endless.json.error], [400, 'Stopped: it took more than 10 seconds'], 'a query without an end is stopped');
 for (const sql of ["DELETE FROM teas", "SELECT 1; DELETE FROM teas", "WITH x AS (SELECT 1) DELETE FROM teas", "PRAGMA user_version = 5", "PRAGMA user_version(5)", "/*xxx table_info(*/PRAGMA writable_schema=1", "PRAGMA journal_mode(DELETE)", "ATTACH 'x.db' AS x", "BEGIN", "VACUUM", "-- SELECT\nDROP TABLE teas", "INSERT INTO teas (sku) VALUES ('x') RETURNING sku"]) {
   const r = await post('db/query', { sql });
   check(r.status === 403 && /^Not run, because .*\. To run it anyway, enable "Allow write queries"$/s.test(r.json?.error), `not run: ${sql}`, `${r.status} ${r.text}`);
@@ -332,6 +338,13 @@ same([pre.file, pre.kind, pre.source, pre.bundle], ['price/PriceTag.lync', 'lyn'
 same([(await get('ui/remote/preview?file=price/README.md', X)).json.kind, (await get('ui/remote/preview', X)).status, (await get('ui/remote/preview?file=../x.lync', X)).status], ['markdown', 400, 502], 'its text');
 const demo = await get(`ui/remote/demo?file=price/PriceTag.lync&demo=price/Demo.lync`, { 'Sec-Fetch-Site': 'same-origin' });
 same([demo.status, demo.headers['x-frame-options'], demo.text.includes('<b class="price-tag">42</b>')], [200, 'SAMEORIGIN', true], 'its demo, compiled');
+const drawn = async f => { const r = await get(`ui/remote/demo?file=price/PriceTag.lync&demo=price/${f}.lync`, { 'Sec-Fetch-Site': 'same-origin' }); return [r.status, r.text]; };
+const [es, et] = await drawn('Env');
+check(es === 200 && et.includes('data-secret="none"') && !et.includes('said aloud'), "a demo doesn't get the environment of the app, and what it prints isn't in its page", et.slice(0, 400));
+const [cs, ct] = await drawn('Crash');
+same([cs, ct.split('\n')[0], (await ask(s, '/teas')).status], [422, 'The demo ended before its page was done.', 200], 'one that crashes ends alone');
+const [ws, wt] = await drawn('Wrong');
+check(ws === 422 && wt.startsWith("The demo doesn't compile:\n") && wt.includes('h2'), "one with a mistake says which", wt);
 const inst = (await post('ui/remote/install', { file: 'price/PriceTag.lync', commit: SHA })).json;
 same([inst.ok, inst.path, inst.namespace, inst.commit, /^[0-9a-f]{64}$/.test(inst.sha256)], [true, 'ui/components/PriceTag.lync', 'app.components', SHA, true], 'installed');
 const lock = JSON.parse(fs.readFileSync(path.join(dir, 'lyn-ui.lock.json')));

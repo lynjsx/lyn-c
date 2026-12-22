@@ -40,7 +40,8 @@ The **Admin Console** and **Studio** are new:
 - Endpoints below `/api/admin`, and functions with `@Auth("admin")` that a page calls, are in the console without `@Admin`.
   `"admin": {"autoDiscover": false}` in `lyn.json` turns that off.
 - `ability=` in `@Admin` is back, beside `@Permission`. `type="json"` is now called `custom`; the old name works.
-- The console has no address for a table as CSV any more. Write an endpoint with `Page_csv` for that.
+- **Export CSV** saves the rows that a table shows. The address `/_lyn/admin/api/export.csv` is gone: write an endpoint with
+  `Page_csv` for that.
 - `POST /_lyn/admin/api/call` is `POST /_lyn/admin/api/invoke` with `{"id": "...", "args": {...}}`, for scripts that use
   `LYN_ADMIN_TOKEN`.
 

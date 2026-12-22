@@ -47,6 +47,8 @@ LynVal *lyn_describe_annotations(const LynVal *anns);
 /* Studio's UI & Generator actions (lyn_studio_ui.c), after Studio's guards: ui/catalog, ui/remote, ui/remote/preview,
  * ui/remote/demo, ui/remote/install, ui/add, ui/crud, ui/export, ui/install */
 void lyn_studio_ui(LynApp *app, LynReqCtx *rc, const char *action, LynHttpResponse *resp);
+/* What `lync studio:demo <dir>` does: Studio starts it for ui/remote/demo */
+int lyn_studio_print_demo(const char *dir);
 
 /* How the Online Explorer GETs a URL (curl by default; tests set their own): the HTTP status, 0 without an answer */
 typedef int (*LynFetcher)(const char *url, LynBuf *out);

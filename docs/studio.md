@@ -32,13 +32,15 @@ values.
 ## SQL
 
 The SQL runner shows the rows it gets as a table, one column per field, the first 200 of them; **JSON** shows what the
-server sent. It runs one `SELECT` that reads. For anything else, switch on **Allow write queries**; the sessions stay out
+server sent. It runs one `SELECT` that reads, for ten seconds at most. For anything else, switch on **Allow write queries**; the sessions stay out
 of reach.
 
 ## Components of others
 
 **Online Explorer** lists the components of a GitHub repository, `lynjsx/c-components` unless you name another, shows their code
-and a preview, and copies one into `ui/components`. What it copies is code that runs on your server: read it first.
+and their demo, and copies one into `ui/components`. Both are C of somebody else that runs on your computer, the demo as soon as
+you open it: read the code first. A demo runs in a process of its own, for a minute at most, without the settings of your app; it
+can still read what your account can.
 
 ## The component graph
 

@@ -521,16 +521,15 @@ static void api_db_query(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     clock_gettime(CLOCK_MONOTONIC, &t0);
     char why[600] = "";
     bool refused_ = false;
-    LynVal *rows = lyn_db_query_readonly(app->db, sql, why, sizeof(why), &refused_);
+    int64_t count = 0;
+    LynVal *rows = lyn_db_query_readonly(app->db, sql, 200, &count, why, sizeof(why), &refused_);
     if (rows) {
         lyn_db_drop_secrets(rows);
-        LynVal *o = lyn_obj(), *first = lyn_arr();
-        for (size_t i = 0; i < lyn_arr_len(rows) && i < 200; i++) lyn_arr_push(first, lyn_clone(lyn_arr_get(rows, i)));
+        LynVal *o = lyn_obj();
         lyn_obj_set_str(o, "type", "select");
-        lyn_obj_set(o, "rows", first);
-        lyn_obj_set_int(o, "count", (int64_t)lyn_arr_len(rows));
+        lyn_obj_set(o, "rows", rows);
+        lyn_obj_set_int(o, "count", count);
         lyn_obj_set_double(o, "durationMs", ms_since(&t0));
-        lyn_free(rows);
         free(sql);
         reply(resp, 200, o);
         return;

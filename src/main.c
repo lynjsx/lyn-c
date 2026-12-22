@@ -6,6 +6,7 @@
 #include "lyn_lsp.h"
 #include "lyn_crypto.h"
 #include "lyn_compiler.h"
+#include "lyn_devtools.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -150,6 +151,7 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "help") == 0 || strcmp(cmd, "--help") == 0 || strcmp(cmd, "-h") == 0) { print_help(); return 0; }
     if (strcmp(cmd, "version") == 0 || strcmp(cmd, "--version") == 0 || strcmp(cmd, "-v") == 0) { puts(LYN_C_VERSION); return 0; }
     if (strcmp(cmd, "lsp") == 0) return lyn_lsp_run_stdio();
+    if (strcmp(cmd, "studio:demo") == 0 && argc == 3) return lyn_studio_print_demo(argv[2]); /* for Studio only */
     if (strcmp(cmd, "serve") == 0 || strcmp(cmd, "dev") == 0) return serve(argc, argv);
     if (strcmp(cmd, "list") == 0) return list(argc, argv);
     if (strcmp(cmd, "ui:add") == 0) return ui_add(argc, argv);

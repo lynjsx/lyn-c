@@ -664,8 +664,11 @@ static const char *pragma_problem(const char *p, char *buf, size_t cap) {
     return NULL;
 }
 
-LynVal *lyn_db_query_readonly(LynDb *db, const char *sql, char *why, size_t cap, bool *refused) {
+static int too_late(void *until) { return time(NULL) > *(time_t *)until; }
+
+LynVal *lyn_db_query_readonly(LynDb *db, const char *sql, size_t keep, int64_t *count, char *why, size_t cap, bool *refused) {
     *refused = false;
+    *count = 0;
     if (!db || !db->sqlite_handle || !sql) { snprintf(why, cap, "no database"); return NULL; }
     char kw[16];
     const char *after = first_word(sql, kw, sizeof(kw));
@@ -684,8 +687,11 @@ LynVal *lyn_db_query_readonly(LynDb *db, const char *sql, char *why, size_t cap,
     if (!sqlite3_stmt_readonly(stmt)) { *refused = true; snprintf(why, cap, "it isn't read-only"); goto out; }
     rows = lyn_arr();
     int ncols = sqlite3_column_count(stmt), step;
+    time_t until = time(NULL) + 10; /* the app waits for it: a query without an end doesn't stop it for good */
+    sqlite3_progress_handler(h, 100000, too_late, &until);
     sqlite3_exec(h, "PRAGMA query_only = ON", NULL, NULL, NULL); /* whatever it is, it changes nothing */
     while ((step = sqlite3_step(stmt)) == SQLITE_ROW) {
+        if ((size_t)(*count)++ >= keep) continue;
         LynVal *row = lyn_obj();
         for (int c = 0; c < ncols; c++) {
             const char *name = sqlite3_column_name(stmt, c);
@@ -700,7 +706,13 @@ LynVal *lyn_db_query_readonly(LynDb *db, const char *sql, char *why, size_t cap,
         }
         lyn_arr_push(rows, row);
     }
-    if (step != SQLITE_DONE) { snprintf(why, cap, "%s", sqlite3_errmsg(h)); lyn_free(rows); rows = NULL; }
+    if (step != SQLITE_DONE) {
+        snprintf(why, cap, "%s", step == SQLITE_INTERRUPT ? "Stopped: it took more than 10 seconds" : sqlite3_errmsg(h));
+        lyn_free(rows);
+        rows = NULL;
+    }
+    sqlite3_progress_handler(h, 0, NULL, NULL);
+    sqlite3_reset(stmt);
     sqlite3_exec(h, "PRAGMA query_only = OFF", NULL, NULL, NULL);
 out:
     if (stmt) sqlite3_finalize(stmt);
