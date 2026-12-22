@@ -993,7 +993,8 @@ static void write_module(LynModule *m, LynCompileResult *res) {
     bool said = false;
     for (int i = 0; i < m->nd; i++) {
         LynDecl *d = &m->d[i];
-        if (!said && d->s >= m->after_includes) { lynbuf_puts(&c, others.data); said = true; }
+        /* not lines of the .lync file: the C compiler names them so, and the next #line goes back to the file */
+        if (!said && d->s >= m->after_includes) { if (*others.data) { lynbuf_puts(&c, "\n#line 1 \"names of other files\"\n"); lynbuf_puts(&c, others.data); } said = true; }
         if (d->kind != D_COMP) {
             c_line(&c, &m->src, d->s);
             lynbuf_append(&c, m->src.text + d->s, d->e - d->s);
