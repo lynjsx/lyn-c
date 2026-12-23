@@ -31,6 +31,13 @@ static void reply(LynHttpResponse *resp, int status, LynVal *v) { lyn_dev_reply(
 
 static void fail(const LynApp *app, LynHttpResponse *resp, int status, const char *msg) { lyn_studio_fail(app, resp, status, msg); }
 
+/* A database that can't be read isn't an empty one: the answer says why, and nothing is changed */
+static bool unreadable(LynApp *app, LynHttpResponse *resp) {
+    if (!app->db || !lyn_db_unreadable(app->db)) return false;
+    fail(app, resp, 500, app->db->last_err);
+    return true;
+}
+
 /* What a program said: without its secrets */
 static void set_message(const LynApp *app, LynVal *o, const char *key, const char *text) {
     char *m = lyn_mask_message(&app->env, text);
@@ -203,7 +210,7 @@ static void api_overview(LynApp *app, LynHttpResponse *resp) {
     lyn_obj_set_int(o, "pagesCount", (int64_t)lyn_arr_len(app->routes));
     lyn_obj_set_int(o, "endpointsCount", (int64_t)lyn_arr_len(app->endpoints));
     lyn_obj_set_int(o, "serverFunctionsCount", (int64_t)server_function_count(app));
-    lyn_obj_set_bool(o, "dbConnected", app->db != NULL);
+    lyn_obj_set_bool(o, "dbConnected", app->db && !lyn_db_unreadable(app->db)); /* (never an error: Studio asks for this first) */
     lyn_obj_set(o, "dbDriver", app->db ? lyn_str("sqlite") : lyn_null());
     lyn_obj_set_int(o, "tablesCount", (int64_t)lyn_arr_len(tables));
     lyn_obj_set_int(o, "recentRequests", (int64_t)reqs);
@@ -357,6 +364,7 @@ static void impersonation_state(LynReqCtx *rc, LynVal *o) {
 }
 
 static void api_impersonation(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
+    if (unreadable(app, resp)) return;
     LynVal *o = lyn_obj();
     impersonation_state(rc, o);
     lyn_obj_set(o, "accounts", lyn_accounts_list(app, 50));
@@ -378,6 +386,7 @@ static void api_impersonate_start(LynApp *app, LynReqCtx *rc, LynHttpResponse *r
         free(email);
         return;
     }
+    if (unreadable(app, resp)) { free(id); free(email); return; }
     LynVal *accounts = lyn_accounts_list(app, 100000);
     const LynVal *target = NULL;
     for (size_t i = 0; i < lyn_arr_len(accounts) && !target; i++) {
@@ -526,6 +535,7 @@ static void api_db_rows(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     if (!app->db) { fail(app, resp, 400, "Database is not connected"); return; }
     const LynVal *q = lyn_obj_get(rc->req, "query");
     const char *t = lyn_obj_get_str(q, "table", "");
+    if (unreadable(app, resp)) return;
     if (!good_table(app, t)) { fail(app, resp, 404, "Unknown table"); return; }
     /* The sessions table holds every visitor's session: not for browsing */
     if (strcmp(t, "lyn_sessions") == 0) { fail(app, resp, 403, "lyn_sessions holds every visitor's session and isn't shown"); return; }
@@ -577,7 +587,7 @@ static void api_db_query(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
         reply(resp, 200, o);
         return;
     }
-    if (!refused_) { free(sql); fail(app, resp, 400, why); return; }
+    if (!refused_) { free(sql); fail(app, resp, 500, why); return; }
     if (!allow_write) {
         char msg[800];
         snprintf(msg, sizeof(msg), "Not run, because %s. To run it anyway, enable \"Allow write queries\"", why);
@@ -588,7 +598,7 @@ static void api_db_query(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     int64_t affected = 0;
     bool ok = lyn_db_run_sql(app->db, sql, &affected, why, sizeof(why));
     free(sql);
-    if (!ok) { fail(app, resp, 400, why); return; }
+    if (!ok) { fail(app, resp, 500, why); return; }
     LynVal *o = lyn_obj();
     lyn_obj_set_str(o, "type", "statement");
     lyn_obj_set_int(o, "affected", affected);
@@ -601,6 +611,7 @@ static const char *migrations_dir(LynApp *app) {
 }
 
 static void api_migrations(LynApp *app, LynHttpResponse *resp) {
+    if (unreadable(app, resp)) return;
     LynVal *o = lyn_obj();
     lyn_obj_set_bool(o, "connected", app->db != NULL);
     if (app->db) lyn_obj_set_str(o, "directory", migrations_dir(app));
@@ -661,6 +672,7 @@ static LynVal *payload_of(const LynVal *row) {
 }
 
 static void api_queue(LynApp *app, LynHttpResponse *resp) {
+    if (unreadable(app, resp)) return;
     LynVal *o = lyn_obj();
     bool init = app->db && has_table(app, "lyn_jobs");
     lyn_obj_set_bool(o, "connected", app->db != NULL);
@@ -756,8 +768,11 @@ static void api_queue_work(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     free(queue);
     if (*wrong) { fail(app, resp, 422, wrong); return; }
     if (max > 100) max = 100;
+    if (unreadable(app, resp)) return;
+    bool any = has_table(app, "lyn_jobs");
     int64_t done = 0;
-    while (done < max && lyn_work_one_job(app)) done++;
+    while (any && done < max && lyn_work_one_job(app)) done++;
+    if (any && done < max && app->db->last_err[0]) { fail(app, resp, 500, app->db->last_err); return; } /* the next one couldn't be taken */
     LynVal *o = ok_obj();
     lyn_obj_set_int(o, "processed", done);
     lyn_obj_set(o, "stats", queue_stats(app));
@@ -771,7 +786,9 @@ static void api_queue_change(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp, 
     int64_t id = lyn_body_int(lyn_body(rc->req), "id", 0, 1, wrong, sizeof(wrong));
     if (*wrong) { fail(app, resp, 422, wrong); return; }
     if (!all && id <= 0) { fail(app, resp, 400, "Specify a failed job id or all=true"); return; }
-    int64_t n = retry ? lyn_queue_retry(&app->queue, all ? 0 : id) : lyn_queue_forget(&app->queue, all ? 0 : id);
+    if (unreadable(app, resp)) return;
+    int64_t n = !has_table(app, "lyn_jobs") ? 0 : retry ? lyn_queue_retry(&app->queue, all ? 0 : id) : lyn_queue_forget(&app->queue, all ? 0 : id);
+    if (n == 0 && app->db->last_err[0]) { fail(app, resp, 500, app->db->last_err); return; }
     if (!all && n == 0) {
         snprintf(wrong, sizeof(wrong), "There is no failed job %lld: it was retried or removed already", (long long)id);
         fail(app, resp, 404, wrong);

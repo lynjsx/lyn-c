@@ -4,7 +4,8 @@ import http from 'node:http';
 import net from 'node:net';
 import { hostname } from 'node:os';
 import path from 'node:path';
-import { PORT, app, ask, check, done, page, run, same, serve, sleep } from './lib.mjs';
+import { LYNC, PORT, app, ask, check, done, page, run, same, serve, sleep } from './lib.mjs';
+import { spawnSync } from 'node:child_process';
 
 const H = '#include "lyn.h"\n', S = '/_lyn/studio/api/', X = { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json' };
 const ADDRESS = 'redis://ada:S3cr/et@1@10.0.0.9:6379', HIDDEN = '••••••••', TOKEN = 'tok-12345678/x';
@@ -124,14 +125,25 @@ LynVal *api_tells(void) {
 void api_says(void) { Page_raw(200, "text/plain", "at ${ADDRESS}", strlen("at ${ADDRESS}")); }
 // @Endpoint("GET", "/api/long")
 void api_long(void) {
-    static char q[70000];
-    memset(q, 0, sizeof(q));
-    strcpy(q, "SELECT ?  AS a, '"); // (an odd number of bytes: the cut is inside a character)
-    while (strlen(q) < 60000) strcat(q, "\\xc3\\xa9\\xc3\\xa9\\xc3\\xa9\\xc3\\xa9\\xc3\\xa9\\xc3\\xa9\\xc3\\xa9\\xc3\\xa9");
-    strcat(q, "' AS b");
+    size_t n = 300000, at = 0;
+    char *q = malloc(n + 20);
+    at = (size_t)sprintf(q, "SELECT ?  AS a, '"); // (an odd number of bytes: the cut is inside a character)
+    while (at < n) at += (size_t)sprintf(q + at, "\\xc3\\xa9");
+    sprintf(q + at, "' AS b");
     db_query(q, lyn_arr1(lyn_str("hunter2")));
     q[5001] = 0;
     db_query("SELECT ? AS a", lyn_arr1(lyn_str(q)));
+    free(q);
+}
+// @Endpoint("GET", "/api/odd-sql")
+void api_odd_sql(void) {
+    char *q = malloc(90100);
+    size_t at = (size_t)sprintf(q, "SELECT ? AS a, '");
+    while (at < 90000) at += (size_t)sprintf(q + at, "INTO [ ");
+    sprintf(q + at, "' AS b");
+    db_query(q, lyn_arr1(lyn_str("hunter2")));
+    db_query("SELECT ? AS a, 'INTO somewhere' AS b", lyn_arr1(lyn_str("plain")));
+    free(q);
 }
 // @Endpoint("POST", "/api/bytes")
 void api_bytes(void) {
@@ -381,6 +393,8 @@ try {
   const [today] = fs.readdirSync(studio(dir, 'mail')), old = `${(BigInt(today.slice(0, 16)) - 86401000000n).toString().padStart(16, '0')}-00000000.json`;
   fs.copyFileSync(studio(dir, 'mail', today), studio(dir, 'mail', old));
   same([(await mails()).map(x => x.subject), fs.existsSync(studio(dir, 'mail', old))], [['Today'], false], 'a mail older than a day goes');
+  for (const [f, age] of [['a.json.tmp.1', 120], ['b.json.tmp.2', 0]]) { fs.writeFileSync(studio(dir, 'mail', f), '{'); fs.utimesSync(studio(dir, 'mail', f), Date.now() / 1000 - age, Date.now() / 1000 - age); }
+  same([(await mails()).length, ...['a.json.tmp.1', 'b.json.tmp.2'].map(f => fs.existsSync(studio(dir, 'mail', f)))], [1, false, true], 'and what a process left half written, not what one is writing');
   // A worker, a task
   await call('/api/push', { job: 'letter', subject: 'By a worker' });
   same((await run(['queue:work', dir, '--once'])).out.includes('1 job done'), true, 'queue:work sends one');
@@ -409,7 +423,9 @@ try {
     [{ up: [`redis://${HIDDEN}@10.0.0.9:6379`, { q: `password=${HIDDEN}` }], to: 'ann@x.example' }, `redis://${HIDDEN}@10.0.0.9:6379`], 'nor do the answer and the headers of the request, and JSON stays JSON');
   same((await entry('/api/says')).response.preview, `at redis://${HIDDEN}@10.0.0.9:6379`, 'nor an answer that is text');
   seen = (await entry('/api/long')).queries;
-  same(seen.map(q => [q.sql.length < 20001, q.sql.endsWith('é…'), q.bindings[0].length < 100 ? q.bindings[0] : q.bindings[0].length]), [[true, true, '[REDACTED]'], [true, false, 1009]], 'of a long statement and a long value the start is kept, and no value of a statement that isn\'t kept whole');
+  same(seen.map(q => [[...q.sql].length, q.sql.endsWith('é… (cut at 100,000 characters)'), 'cut' in q, q.bindings[0].length < 100 ? q.bindings[0] : q.bindings[0].length]), [[100029, true, false, '[REDACTED]'], [13, false, false, 1009]], 'of a long statement and a long value the start is kept, and no value of a statement that isn\'t kept whole');
+  const began = Date.now();
+  same([(await entry('/api/odd-sql')).queries.map(q => q.bindings[0]), Date.now() - began < 2000], [['[REDACTED]', 'plain'], true], 'a statement that is made to be slow is read in no time, and nothing of it is shown');
   await call('/api/bytes');
   await post('queue/work', {});
   r = await get('queue');
@@ -484,7 +500,22 @@ try {
     "PRAGMA writable_schema = ON; INSERT INTO sqlite_master (type, name, tbl_name, rootpage, sql) VALUES ('table', 'half', 'half', 0, 'CREATE TABLE half (');", 'PRAGMA schema_version = 4242;'], { bin: 'sqlite3' });
   const broken = await get('db/tables');
   same([broken.status, /malformed database schema/.test(broken.json.error)], [500, true], 'a database that can\'t be read isn\'t an empty one');
+  const down = (await get('overview')).json;
+  same([down.dbConnected, down.dbDriver, down.tablesCount, down.pagesCount > 0], [false, 'sqlite', 0, true], 'the overview still comes, and says that the database is not there');
+  const why = 'malformed database schema (half) - incomplete input';
+  for (const a of ['db/rows?table=users', 'migrations', 'queue', 'impersonation']) { const r = await get(a); same([r.status, r.json.error], [500, why], `nor for ${a}`); }
+  for (const [a, body] of [['queue/work', {}], ['queue/retry', { all: true }], ['queue/forget', { id: 1 }], ['impersonation/start', { id: 1 }], ['migrations/run', {}]]) { const r = await post(a, body); same([r.status, r.json.error], [500, why], `nor for ${a}`); }
+  for (const a of ['rbac', 'rbac/inspect?userId=1']) { const r = await ask(s, `/_lyn/admin/api/${a}`, { headers: { 'X-Lyn-Admin': '1' } }); same([r.status, r.json.error], [500, `The database can't be read: ${why}`], `nor for ${a} of the console`); }
+  await run(['-batch', path.join(dir, 'database/app.sqlite'), '.timeout 5000', '.dbconfig defensive off', "PRAGMA writable_schema = ON; DELETE FROM sqlite_master WHERE name = 'half'; PRAGMA schema_version = 4243;"], { bin: 'sqlite3' });
+  same([(await get('overview')).json.dbConnected, (await get('queue')).status, (await ask(s, '/_lyn/admin/api/rbac', { headers: { 'X-Lyn-Admin': '1' } })).status], [true, 200, 200], 'when it is well again, so is all of that, without a restart');
 } finally { await s.stop(); }
+
+// The process of Run now, when the app was broken meanwhile
+{
+  const broken = app('activity-broken', { 'ui/work.lync': `${H}// @Scheduled("0 0 1 1 *")\nvoid once(void) { nothing_like_it(); }\n` });
+  const r = spawnSync(LYNC, ['schedule:run', '0:once', broken, '--studio'], { stdio: ['ignore', 'pipe', 'pipe', 'pipe'] }), said = JSON.parse(String(r.output[3]));
+  same([said.status, said.durationMs, said.error.startsWith("The app doesn't compile: ") && said.error.includes('nothing_like_it')], ['failed', null, true], 'a task whose app doesn\'t compile says so');
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // When nothing is kept

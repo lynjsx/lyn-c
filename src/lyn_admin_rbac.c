@@ -379,15 +379,20 @@ static void audit(LynApp *app, const LynAdminWho *w, bool *ok, const char *actio
     free(id);
 }
 
-/* A change of more than one statement: all of it or nothing */
-static bool finish(LynApp *app, bool ok, LynHttpResponse *resp) {
-    if (ok && lyn_db_commit(app->perms->db)) return true;
+/* What the database said is only for developers */
+static void failed(LynApp *app, const char *what, LynHttpResponse *resp) {
     char msg[600];
-    snprintf(msg, sizeof(msg), "Nothing was saved%s%s", lyn_env_is_prod(&app->env) ? "" : ": ", lyn_env_is_prod(&app->env) ? "" : app->perms->db->last_err);
-    lyn_db_rollback(app->perms->db);
+    snprintf(msg, sizeof(msg), "%s%s%s", what, lyn_env_is_prod(&app->env) ? "" : ": ", lyn_env_is_prod(&app->env) ? "" : app->perms->db->last_err);
     char *m = lyn_mask_message(&app->env, msg);
     lyn_admin_fail(resp, 500, m);
     free(m);
+}
+
+/* A change of more than one statement: all of it or nothing */
+static bool finish(LynApp *app, bool ok, LynHttpResponse *resp) {
+    if (ok && lyn_db_commit(app->perms->db)) return true;
+    failed(app, "Nothing was saved", resp);
+    lyn_db_rollback(app->perms->db);
     return false;
 }
 
@@ -749,6 +754,7 @@ void lyn_admin_rbac(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, const char
     bool db = app->perms && app->perms->db;
     if (strcmp(action, "rbac") == 0) {
         if (!lyn_admin_method(rc, resp, "GET")) return;
+        if (db && lyn_db_unreadable(app->perms->db)) { failed(app, "The database can't be read", resp); return; }
         LynVal *all = db ? roles(app->perms->db) : lyn_arr(), *r = lyn_arr(), *g = db ? groups(app->perms->db, all) : lyn_arr(), *out = ok_with("dbAvailable", lyn_bool(db));
         for (size_t i = 0; i < lyn_arr_len(all); i++) lyn_arr_push(r, shown(lyn_arr_get(all, i)));
         lyn_free(all);
@@ -764,6 +770,7 @@ void lyn_admin_rbac(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, const char
     for (int i = 0; i < 4; i++) if (strcmp(A[i].name, action) == 0) what = A[i].what;
     if (what < 0) lyn_admin_fail(resp, 404, "Unknown admin API endpoint");
     else if (!db) lyn_admin_fail(resp, 422, "Access Control needs a database: name one under \"database\" in lyn.json.");
+    else if (lyn_db_unreadable(app->perms->db)) failed(app, "The database can't be read", resp);
     else if (what == 0) api_permissions(app, rc, w, resp);
     else if (what == 1) api_roles(app, rc, w, resp);
     else if (what == 2) api_groups(app, rc, w, resp);

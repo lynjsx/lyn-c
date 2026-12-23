@@ -105,9 +105,9 @@ static void without_password(LynBuf *out, const char *w, size_t len) {
     while (at > 0 && w[at - 1] != '@') at--;
     if (!at--) { lynbuf_append(out, w, len); return; }
     for (size_t i = 0; i + 3 <= at && from == len; i++) if (memcmp(w + i, "://", 3) == 0) from = i + 3;
-    /* else from the user before the first colon with something behind it, which isn't the one of {"to":"ann@x.example"} */
+    /* else from the user before the first colon with something behind it; not those of {"id":7,"to":"ann@x.example"} */
     for (size_t i = 0; i < at && from == len; i++) {
-        if (w[i] != ':' || i + 1 == at || (i > 0 && w[i - 1] == '"' && w[i + 1] == '"')) continue;
+        if (w[i] != ':' || i + 1 == at || (i > 0 && w[i - 1] == '"')) continue;
         for (from = i; from > 0 && !strchr("\"'`(<[{=,;", w[from - 1]);) from--;
     }
     if (from == len) { lynbuf_append(out, w, len); return; }
@@ -121,7 +121,9 @@ char *lyn_mask_secrets(const LynEnv *env, const char *text) {
     LynVal *secrets = lyn_arr();
     for (size_t i = 0; env && env->vars && env->vars->type == LYN_OBJ && i < env->vars->u.o.len; i++) {
         const char *v = lyn_as_str(env->vars->u.o.entries[i].val, "");
+        struct stat st;
         if (strlen(v) < 4 || !lyn_env_key_is_secret(env->vars->u.o.entries[i].key)) continue; /* (a shorter one is in every text) */
+        if (*v == '/' && stat(v, &st) == 0 && S_ISDIR(st.st_mode)) continue; /* KEYS_FOLDER: the app's own is in every message that names a file */
         lyn_arr_push(secrets, lyn_str(v));
         char *coded = lyn_url_encode(v, strlen(v));
         lyn_arr_push(secrets, lyn_str(coded));

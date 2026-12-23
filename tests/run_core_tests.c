@@ -399,6 +399,8 @@ int main(void) {
         lyn_obj_set_str(env.vars, "API_TOKEN", "a+b/c d");
         lyn_obj_set_str(env.vars, "LONG_TOKEN", "a+b/c d and more");
         lyn_obj_set_str(env.vars, "PIN_KEY", "123");
+        lyn_obj_set_str(env.vars, "KEYS_FOLDER", "/usr/lib");
+        lyn_obj_set_str(env.vars, "PATH_TOKEN", "/no/such/folder");
         lyn_obj_set_str(env.vars, "APP_NAME", "Little Shop");
         static const char *const T[][2] = {
             {"", ""}, {"nothing here", "nothing here"},
@@ -411,6 +413,7 @@ int main(void) {
             {"password='never closed", "password=" M},
             {"a+b/c d", M}, {"[a+b/c d and more]", "[" M "]"}, {"q=a%2Bb%2Fc%20d.", "q=" M "."},
             {"123 of Little Shop", "123 of Little Shop"},
+            {"/usr/lib/x.pem, /no/such/folder", "/usr/lib/x.pem, " M},
             /* without a scheme, as many clients are given it */
             {"dial app:S3cr/et@1@cache.internal: refused", "dial " M "@cache.internal: refused"},
             {"(app:S3cr/et@1@cache.internal:6379/0)", "(" M "@cache.internal:6379/0)"},
@@ -419,6 +422,8 @@ int main(void) {
             {"jdbc:mysql://u:p@h", "jdbc:mysql://" M "@h"},
             {"{\"dsn\":\"app:S3cr@db\",\"to\":\"x\"}", "{\"dsn\":\"" M "@db\",\"to\":\"x\"}"},
             {"{\"to\":\"ann@x.example\"}", "{\"to\":\"ann@x.example\"}"},
+            {"{\"id\":7,\"to\":\"ann@x.example\",\"cc\":[\"bob@x.example\"]}", "{\"id\":7,\"to\":\"ann@x.example\",\"cc\":[\"bob@x.example\"]}"},
+            {"{\"id\":7,\"to\":\"app:pw@host\"}", "{\"id\":7,\"to\":\"" M "@host\"}"},
             {"to: ann@x.example, npm:@scope/x, @1:2, 12:30 @ home, a:b", "to: ann@x.example, npm:@scope/x, @1:2, 12:30 @ home, a:b"},
             {"\xC3( \xFF caf\xC3\xA9", "\xEF\xBF\xBD( \xEF\xBF\xBD caf\xC3\xA9"},
         };

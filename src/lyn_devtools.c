@@ -509,14 +509,19 @@ LynVal *lyn_accounts_list(const LynApp *app, int limit) {
     snprintf(sql, sizeof(sql), "SELECT * FROM \"%s\" ORDER BY \"%s\" ASC LIMIT %d", tbl, idc, limit > 0 ? limit : 50);
     LynVal *rows = lyn_db_query(app->db, sql, NULL);
     lyn_db_drop_secrets(rows);
+    LynVal *out = lyn_arr();
     for (size_t i = 0; i < lyn_arr_len(rows); i++) {
         LynVal *r = lyn_arr_get(rows, i);
-        if (strcmp(idc, "id") != 0 && !lyn_obj_has(r, "id")) lyn_obj_set(r, "id", lyn_clone(lyn_obj_get(r, idc)));
+        const LynVal *id = lyn_obj_get(r, idc);
+        if (!id || id->type == LYN_NULL) continue; /* nobody could be signed in with it */
+        if (strcmp(idc, "id") != 0) lyn_obj_set(r, "id", lyn_clone(id)); /* also when there is a column "id", which isn't theirs */
         if (!lyn_obj_has(r, "name")) {
             if (lyn_obj_has(r, "full_name")) lyn_obj_set(r, "name", lyn_clone(lyn_obj_get(r, "full_name")));
             else if (lyn_obj_has(r, "username")) lyn_obj_set(r, "name", lyn_clone(lyn_obj_get(r, "username")));
             else if (lyn_obj_has(r, "email")) lyn_obj_set(r, "name", lyn_clone(lyn_obj_get(r, "email")));
         }
+        lyn_arr_push(out, lyn_clone(r));
     }
-    return rows;
+    lyn_free(rows);
+    return out;
 }

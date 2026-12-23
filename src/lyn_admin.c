@@ -421,7 +421,7 @@ static void api_login(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
         if (!*hash) lyn_password_dummy_verify(password); /* as long as for an account that exists */
         else if (lyn_password_verify(password, hash)) {
             const char *idc = lyn_obj_get_str(lyn_obj_get(app->config, "auth"), "id", "id");
-            if (!lyn_obj_has(row, "id") && lyn_obj_has(row, idc)) lyn_obj_set(row, "id", lyn_clone(lyn_obj_get(row, idc)));
+            if (strcmp(idc, "id") != 0 && lyn_obj_has(row, idc)) lyn_obj_set(row, "id", lyn_clone(lyn_obj_get(row, idc)));
             if (!is_administrator(app, row)) {
                 status = 403;
                 why = "This account isn't an administrator's (a role of admin, super, superadmin, super_admin, owner, or the permission admin.access).";

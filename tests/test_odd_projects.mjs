@@ -77,6 +77,32 @@ try {
   check(!fs.existsSync(path.join(noPages, 'ui/pages')), 'and no page is written there');
 } finally { await s.stop(); }
 
+/* The key column is "member_id", and the table has a column "id" that is something else; one account has no key */
+const cards = app('odd-two-ids', { 'ui/pages/index.lync': INDEX, 'app/boot.c': `${H}
+void lyn_app_bootstrap(LynApp *app) {
+    (void)app;
+    db_exec("CREATE TABLE IF NOT EXISTS members (id TEXT, member_id INTEGER UNIQUE, name TEXT, email TEXT, role TEXT, password TEXT)", NULL);
+    if (db_query_one("SELECT 1 AS n FROM members", NULL)) return;
+    db_exec("INSERT INTO members VALUES ('card-9', 7, 'Ada', 'ada@example.com', 'admin', ?), ('7', 8, 'Bob', 'bob@example.com', 'member', ?)", lyn_arr2(lyn_str(auth_hash("the right one")), lyn_str(auth_hash("another one"))));
+    db_exec("INSERT INTO members VALUES ('9', NULL, 'Nobody', 'no@example.com', 'admin', '')", NULL);
+}
+` }, { auth: { table: 'members', id: 'member_id' } });
+s = await serve(cards, PORT, { env });
+try {
+  same((await studio('impersonation')).json.accounts.map(u => [u.id, u.name]), [[7, 'Ada'], [8, 'Bob']], 'accounts are listed by the configured column');
+  same((await studio('impersonation/start', { id: 7 })).json.currentUser?.name, 'Ada', 'the one that was meant is signed in');
+  const signed = await admin('login', { email: 'ada@example.com', password: 'the right one' });
+  const who = (await admin('schema', undefined, signed.cookie)).json;
+  same([signed.status, ...['id', 'name'].map(k => String(who.user?.[k]))], [200, '7', 'Ada'], 'also with a password');
+  same((await admin('rbac', undefined, signed.cookie)).json.users.map(u => [u.id, u.name]), [['7', 'Ada'], ['8', 'Bob']], 'and roles are given by it');
+  const change = q => sql(path.join(TMP, 'odd-two-ids'), '.timeout 5000', q), bob = async () => { const r = await admin('login', { email: 'bob@example.com', password: 'another one' }); return [r.status, r.status === 200 ? (await admin('schema', undefined, r.cookie)).status : 0]; };
+  same((await admin('rbac/roles', { name: 'Opener', permissions: ['admin.access'] }, signed.cookie)).status, 200, 'a role that opens the console');
+  await change("INSERT INTO lyn_user_roles VALUES ('7', 'opener')");
+  same(await bob(), [403, 0], 'given to account 7, it opens nothing to the one whose column "id" says 7');
+  await change("INSERT INTO lyn_user_roles VALUES ('8', 'opener')");
+  same(await bob(), [200, 200], 'given to account 8, it does');
+} finally { await s.stop(); }
+
 /* A database that can't be opened is an error with its name, not an app without one */
 const locked = app('odd-db', { 'ui/pages/index.lync': INDEX, 'database/app.sqlite/keep': '' });
 const cant = await run(['serve', locked, '--port', String(PORT)], { timeout: 5000, env });
