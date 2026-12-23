@@ -8,9 +8,9 @@ import path from 'node:path';
 const ROOT = path.resolve(import.meta.dirname, '..'), COV = path.join(ROOT, 'build/cov');
 /** What Studio, the Admin Console and the project layout are made of */
 const TOOLS = ['lyn_activity.c', 'lyn_admin.c', 'lyn_admin_rbac.c', 'lyn_devtools.c', 'lyn_project.c', 'lyn_sandbox.c', 'lyn_studio.c', 'lyn_studio_ui.c'];
-/** The least of all lines, in percent; a little below what the tests reach in CI (2026-12: 93.92 and 98.92). Raise them, don't
- *  lower them. Without a Chrome on the computer the tests of the browser are left out, and all of src/ stays below. */
-const MIN = { all: 93.5, tools: 98.8 };
+/** The least of all lines, in percent; a little below what the tests reach without a Chrome (2026-12: 98.11 and 99.05). Raise them,
+ *  don't lower them. */
+const MIN = { all: 97.9, tools: 98.9 };
 
 const llvm = (tool, args) => {
   for (const [cmd, ...first] of [[path.join(process.env.LLVM_BIN ?? '/usr/lib/llvm-18/bin', tool)], [tool], ['xcrun', tool]]) {
