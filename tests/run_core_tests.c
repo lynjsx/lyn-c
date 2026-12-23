@@ -406,7 +406,10 @@ static char *a_jobs_life(LynDb *db) {
     lynbuf_init(&b);
     lyn_queue_init(&q, db, NULL);
     LynVal *with = lyn_json_parse("{\"to\": \"ada\"}", NULL, 0);
-    lynbuf_appendf(&b, "pushed %lld %lld %d %d ", (long long)lyn_queue_push(&q, "mail", with, 0, 0, "k", "7", 2), (long long)lyn_queue_push(&q, "mail", with, 0, 0, "k", "7", 2), lyn_queue_push(&q, "soon", NULL, 5, 0, NULL, NULL, 1) > 1, lyn_queue_push(&q, "later", NULL, 9, 3600, NULL, NULL, 1) > 2);
+    /* one after the other: C may take the arguments of a call in any order, and GCC does */
+    long long first = lyn_queue_push(&q, "mail", with, 0, 0, "k", "7", 2), again = lyn_queue_push(&q, "mail", with, 0, 0, "k", "7", 2);
+    long long soon = lyn_queue_push(&q, "soon", NULL, 5, 0, NULL, NULL, 1), later = lyn_queue_push(&q, "later", NULL, 9, 3600, NULL, NULL, 1);
+    lynbuf_appendf(&b, "pushed %lld %lld %d %d ", first, again, soon > 1, later > 2);
     for (int i = 0; i < 6; i++) {
         LynVal *j = lyn_queue_pop(&q, i == 3 ? -1 : 60);
         if (!j) { lynbuf_puts(&b, "| none "); continue; }
@@ -415,10 +418,14 @@ static char *a_jobs_life(LynDb *db) {
         char *pl = lyn_json_stringify(lyn_obj_get(j, "payload"));
         lynbuf_appendf(&b, "| %s %s ", lyn_obj_get_str(j, "type", ""), pl);
         free(pl);
-        lynbuf_appendf(&b, "%d%d%d ", lyn_queue_progress(&q, id, "not mine", 1, ""), lyn_queue_complete(&q, id, "", NULL), lyn_queue_fail(&q, id + 100, lease, "x"));
+        bool told = lyn_queue_progress(&q, id, "not mine", 1, ""), ended = lyn_queue_complete(&q, id, "", NULL), failed = lyn_queue_fail(&q, id + 100, lease, "x");
+        lynbuf_appendf(&b, "%d%d%d ", told, ended, failed);
         LynVal *done = lyn_json_parse("{\"sent\": 1}", NULL, 0);
         lynbuf_appendf(&b, "%d ", lyn_queue_progress(&q, id, lease, 140, "half"));
-        if (i == 0) lynbuf_appendf(&b, "%d%d", lyn_queue_complete(&q, id, lease, done), lyn_queue_complete(&q, id, lease, done));
+        if (i == 0) {
+            bool once = lyn_queue_complete(&q, id, lease, done), twice = lyn_queue_complete(&q, id, lease, done);
+            lynbuf_appendf(&b, "%d%d", once, twice);
+        }
         if (i == 1) {
             lynbuf_appendf(&b, "%d", lyn_queue_fail_told(&q, id, lease, "No such address", "smtp said 550"));
             if (db) lyn_db_exec(db, "UPDATE lyn_jobs SET available_at = 0 WHERE type = 'mail'", NULL); else lyn_obj_set_int(lyn_arr_get(q.mem_jobs, 0), "available_at", 0);
