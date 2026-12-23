@@ -16,6 +16,7 @@
 #endif
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -449,7 +450,7 @@ static bool build_native_bundle(LynApp *app, const char *const *c_files, size_t 
     return ok;
 }
 
-/* Old builds and files that a killed process left; the newest ones stay */
+/* Builds that weren't started for a week, and files that a killed process left */
 static void clean_cache(const char *cache) {
     char dir[PATH_MAX];
     if (snprintf(dir, sizeof(dir), "%s/bin", cache) >= (int)sizeof(dir)) return;
@@ -700,7 +701,6 @@ static bool compile_and_load(LynApp *app, bool load_runtime, LynVal *errors) {
     if (strlen(app->root_dir) > PATH_MAX - 200 || strlen(app->paths->cache) > PATH_MAX - 200) { add_error(errors, "FILE", NULL, 0, "The path of this folder is too long"); return false; }
     snprintf(gen_dir, sizeof(gen_dir), "%s/gen", app->paths->cache);
     lyn_mkdir_p(gen_dir);
-    clean_cache(app->paths->cache);
 
     LynVal *lync = lyn_arr(), *helpers = lyn_arr(), *headers = lyn_arr();
     lyn_project_sources(app->paths, lync);
@@ -848,6 +848,10 @@ static bool compile_and_load(LynApp *app, bool load_runtime, LynVal *errors) {
         write_if_new(mpath, man.data);
         all_c[nc++] = lyn_strdup(mpath);
         ok = build_native_bundle(app, (const char *const *)all_c, nc, hash, lib, sizeof(lib), errors);
+        if (ok) {
+            utimensat(AT_FDCWD, lib, NULL, 0); /* it is in use, however long ago it was made */
+            clean_cache(app->paths->cache);
+        }
     }
     char not_now[300] = "";
     if (ok && lyn_app_before_load && !lyn_app_before_load(app->root_dir, not_now, sizeof(not_now))) {
