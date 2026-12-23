@@ -46,7 +46,7 @@ bool lyn_work_one_job(LynApp *app) {
     LynVal *result = lyn_run_job(&rc, job, err, sizeof(err));
     for_visitors = rc.err_status >= 400 && rc.err_status < 500;
     end(&rc, req, what);
-    bool mine = result ? lyn_queue_complete(&app->queue, id, lease, result) : lyn_queue_fail(&app->queue, id, lease, for_visitors ? err : "The job failed", err);
+    bool mine = result ? lyn_queue_complete(&app->queue, id, lease, result) : lyn_queue_fail_told(&app->queue, id, lease, for_visitors ? err : NULL, err);
     lyn_rt_unlock();
     if (!result) {
         char *said_so = lyn_mask_message(&app->env, err);

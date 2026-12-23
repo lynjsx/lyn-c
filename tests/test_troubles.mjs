@@ -124,12 +124,14 @@ try {
   await until('the worker goes on, too', async () => (await effects()) === 'after,back,before,only in the old one');
 
   const pid = s.log;
+  fs.renameSync(file, file + '.old');
   fs.renameSync(file + '.copy', file);
   await until('with a copy in its place the server starts again', async () => s.log.length > pid.length && /starting again/i.test(s.log) && (await ask(s, '/rows')).text.includes('1 rows'));
   same((await ask(s, '/pay', { ...pay, body: '{"amount":"new"}' })).json, 1, 'it writes');
   await ask(s, '/later?what=job');
   await until('into the new file, and so does the worker', async () => (await effects()) === 'before,job,new');
   same([await sql('PRAGMA integrity_check'), (await as('/me')).json.name], ['ok', 'Ada'], 'which is whole, with the session it has');
+  same(await effects(file + '.old'), 'after,back,before,only in the old one', 'the old file has all that was written before it was moved');
 
   /* damaged while it is open: errors, no crash */
   const good = fs.readFileSync(file);

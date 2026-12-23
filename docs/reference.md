@@ -45,7 +45,8 @@ request: don't free them. `NULL` is fine where a `LynVal *` is taken.
 | `req_method()`, `req_path()` | `GET`, `/teas` |
 | `req_body()` | JSON, or the fields of a form |
 | `req_files()` | [files of a form](forms.md#files) |
-| `lyn_throw(status, message)` | fail; write `return` after it |
+| `lyn_throw(status, message)` | fail; write `return` after it. With 500 or more the terminal names the file and the line |
+| `lyn_throw_at(status, message, file, line)` | the same, with a place that you name: that of a helper's caller |
 | `lyn_throw_invalid(checked)` | fail with 422 and what `lyn_validate` found; the Admin Console shows each message beside its field |
 | `is_dev()` | a request from this computer while developing, [not through a tunnel](security.md#while-developing) |
 

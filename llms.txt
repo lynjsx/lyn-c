@@ -73,7 +73,7 @@ Nobody frees what these give: it goes with the request.
 - lyn_prop(props, name) lyn_prop_str(props, name, fallback) lyn_prop_int lyn_prop_bool
   context_get_val(name, fallback) context_set_val(name, value)
 - req_param(name) req_query(name) req_header(name) req_method() req_path() req_body() req_files(): "" when not there
-- lyn_throw(status, message): write return after it. lyn_throw_invalid(checked): 422 with what lyn_validate found. is_dev()
+- lyn_throw(status, message): write return after it. lyn_throw_at(status, message, file, line) names another place. lyn_throw_invalid(checked): 422 with what lyn_validate found. is_dev()
 - db_query(sql, values) db_query_one(sql, values) (NULL: no row) db_exec(sql, values) (rows changed, -1: failed) db_last_id()
   db_begin() db_commit() db_rollback(); values: NULL or lyn_arr1(v) lyn_arr2 lyn_arr3 lyn_arr4 lyn_arr5 lyn_arr6 lyn_arr7 lyn_arr8
 - auth_user() auth_login(row) auth_logout() auth_hash(password) auth_verify(password, hash) auth_end_sessions(id) is_allowed(perm)

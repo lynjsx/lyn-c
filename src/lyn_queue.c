@@ -323,16 +323,16 @@ bool lyn_queue_complete(LynQueue *q, int64_t job_id, const char *lease, const Ly
 }
 
 /* Tries again after 10, 20, 40 ... seconds; after the last attempt the job is "dead" and stays for a look */
-bool lyn_queue_fail(LynQueue *q, int64_t job_id, const char *lease, const char *error, const char *what) {
+bool lyn_queue_fail_told(LynQueue *q, int64_t job_id, const char *lease, const char *told, const char *why) {
     if (!q) return false;
-    const char *why = error && *error ? error : "failed";
+    if (!told || !*told) told = "The job failed";
     int64_t now = now_s();
     bool ok;
     pthread_mutex_lock(&q->mu);
     if (q->db) {
         LynVal *a = lyn_arr();
-        lyn_arr_push(a, lyn_str(why));
-        lyn_arr_push(a, lyn_str(what ? what : ""));
+        lyn_arr_push(a, lyn_str(told));
+        lyn_arr_push(a, lyn_str(why ? why : ""));
         lyn_arr_push(a, lyn_int(now));
         lyn_arr_push(a, lyn_int(now));
         ok = while_leased(q, "UPDATE lyn_jobs SET status=CASE WHEN attempts>=max_attempts THEN 'dead' ELSE 'pending' END, "
@@ -343,7 +343,7 @@ bool lyn_queue_fail(LynQueue *q, int64_t job_id, const char *lease, const char *
         if (j) {
             int64_t att = lyn_obj_get_int(j, "attempts", 1);
             lyn_obj_set_str(j, "status", att >= lyn_obj_get_int(j, "max_attempts", 3) ? "dead" : "pending");
-            lyn_obj_set_str(j, "last_error", why);
+            lyn_obj_set_str(j, "last_error", told);
             lyn_obj_set_str(j, "lease", "");
             lyn_obj_set_int(j, "available_at", now + (5LL << (att < 10 ? att : 10)));
         }
@@ -352,6 +352,8 @@ bool lyn_queue_fail(LynQueue *q, int64_t job_id, const char *lease, const char *
     pthread_mutex_unlock(&q->mu);
     return ok;
 }
+
+bool lyn_queue_fail(LynQueue *q, int64_t job_id, const char *lease, const char *why) { return lyn_queue_fail_told(q, job_id, lease, NULL, why); }
 
 /* Whoever asks gets their own job only (H-19) */
 LynVal *lyn_queue_get_job(LynQueue *q, int64_t job_id, const char *requester_id, bool is_admin) {

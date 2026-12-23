@@ -481,17 +481,24 @@ char *lyn_token_sign(const char *secret, const char *typ, const char *aud,
     return lynbuf_steal(&msg);
 }
 
+/* The list of revoked tokens; an empty one when there is no file yet. NULL: it is there and can't be read, so nobody knows */
+static LynVal *revocations(const char *file) {
+    struct stat st;
+    char *raw = lyn_read_file_alloc(file, NULL);
+    if (!raw) return stat(file, &st) != 0 && errno == ENOENT ? lyn_obj() : NULL;
+    LynVal *map = lyn_json_parse(raw, NULL, 0);
+    free(raw);
+    if (map && map->type == LYN_OBJ) return map;
+    lyn_free(map);
+    return NULL;
+}
+
+/* False also when the list can't be read: writing a new one would let the others in again */
 bool lyn_token_revoke(const char *revocation_file, const char *jti, int64_t exp_ts) {
     if (!revocation_file || !jti || !*jti) return false;
-    LynVal *map = NULL;
-    char *raw = lyn_read_file_alloc(revocation_file, NULL);
-    if (raw) {
-        map = lyn_json_parse(raw, NULL, 0);
-        free(raw);
-    }
-    if (!map || map->type != LYN_OBJ) { lyn_free(map); map = lyn_obj(); }
+    LynVal *map = revocations(revocation_file);
+    if (!map) return false;
     int64_t now = (int64_t)time(NULL);
-    /* Prune expired revocations */
     LynVal *clean = lyn_obj();
     for (size_t i = 0; i < map->u.o.len; i++) {
         int64_t ts = lyn_to_int(map->u.o.entries[i].val);
@@ -506,11 +513,8 @@ bool lyn_token_revoke(const char *revocation_file, const char *jti, int64_t exp_
 
 bool lyn_token_is_revoked(const char *revocation_file, const char *jti) {
     if (!revocation_file || !jti || !*jti) return false;
-    char *raw = lyn_read_file_alloc(revocation_file, NULL);
-    if (!raw) return false;
-    LynVal *map = lyn_json_parse(raw, NULL, 0);
-    free(raw);
-    bool rev = (map && map->type == LYN_OBJ && lyn_obj_has(map, jti));
+    LynVal *map = revocations(revocation_file);
+    bool rev = !map || lyn_obj_has(map, jti);
     lyn_free(map);
     return rev;
 }

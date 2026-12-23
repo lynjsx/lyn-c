@@ -89,7 +89,155 @@ static LynVal *activity(LynApp *app, const char *action, const char *id, int *st
     return v;
 }
 
+/* The same roles and permissions, kept in tables and in memory, give the same answers */
+static char *answers(LynPermissions *p) {
+    LynBuf b;
+    lynbuf_init(&b);
+    lyn_perms_define_perm(p, "posts.edit", "posts", "Changes a post");
+    lyn_perms_define_perm(p, "posts.drop", "posts", "");
+    lyn_perms_define_role(p, "writer", "Writes");
+    lyn_perms_define_role(p, "writer", "Writes posts"); /* again: no second one */
+    lyn_perms_grant_role(p, "writer", "posts.*");
+    lyn_perms_grant_role(p, "helper", "posts.edit"); /* a role nobody defined */
+    lyn_perms_grant_role(p, "helper", "posts.edit");
+    lyn_perms_assign_user_role(p, "1", "writer");
+    lyn_perms_assign_user_role(p, "1", "writer");
+    lyn_perms_assign_user_role(p, "2", "helper");
+    lyn_perms_grant_user(p, "3", "posts.drop");
+    static const char *const ASK[] = {"posts.edit", "posts.drop", "posts.drop|posts.edit", " posts.edit | ", "other", "|", ""};
+    static const char *const WHO[] = {"1", "2", "3", "4", ""};
+    for (int step = 0; step < 6; step++) {
+        if (step == 1) lyn_perms_deny_role(p, "writer", "posts.drop");
+        if (step == 2) { lyn_perms_deny_user(p, "2", "posts.edit"); lyn_perms_deny_user(p, "3", "posts.drop"); }
+        if (step == 3) { lyn_perms_revoke_role_perm(p, "writer", "posts.drop"); lyn_perms_revoke_user_perm(p, "2", "posts.edit"); lyn_perms_grant_user(p, "3", "posts.*"); }
+        if (step == 4) { lyn_perms_grant_role(p, "writer", "posts.drop"); lyn_perms_unassign_user_role(p, "2", "helper"); lyn_perms_unassign_user_role(p, "4", "helper"); lyn_perms_revoke_user_perm(p, "4", "x"); }
+        if (step == 5) { lyn_perms_unassign_user_role(p, "1", "writer"); lyn_perms_revoke_role_perm(p, "nobody", "x"); lyn_perms_deny_user(p, "3", "posts.edit"); }
+        for (int w = 0; w < 5; w++) {
+            for (int a = 0; a < 7; a++) {
+                LynVal *r = lyn_perms_inspect(p, WHO[w], ASK[a]);
+                lynbuf_appendf(&b, "%d %s \"%s\" %d %s %zu\n", step, WHO[w], ASK[a], lyn_obj_get_bool(r, "allowed", false), lyn_obj_get_str(r, "reason", ""), lyn_arr_len(lyn_obj_get(r, "trace")));
+                lyn_free(r);
+            }
+            LynVal *set = lyn_perms_effective_set(p, WHO[w]);
+            lynbuf_appendf(&b, "%s has", WHO[w]);
+            for (int has = 0; has < 2; has++) for (size_t i = 0; i < lyn_arr_len(set); i++) { /* (in either order) */
+                const char *name = lyn_as_str(lyn_arr_get(set, i), "");
+                if (strcmp(name, has ? "posts.drop" : "posts.edit") == 0) lynbuf_appendf(&b, " %s", name);
+            }
+            lynbuf_puts(&b, "\n");
+            lyn_free(set);
+        }
+    }
+    return lynbuf_steal(&b);
+}
+
+static void test_permissions_in_memory(void) {
+    LynDb *db = lyn_db_open(":memory:");
+    LynPermissions *stored = lyn_perms_create(db), *kept = lyn_perms_create(NULL);
+    char *a = answers(stored), *b = answers(kept);
+    if (strcmp(a, b) != 0) fprintf(stderr, "in tables:\n%s\nin memory:\n%s\n", a, b);
+    CHECK(strcmp(a, b) == 0, "Permissions in tables and in memory answer the same");
+    CHECK(strstr(a, "0 1 \"posts.drop\" 1 ") && strstr(a, "1 1 \"posts.drop\" 0 DENY") && strstr(a, "2 2 \"posts.edit\" 0 DENY") && strstr(a, "3 2 \"posts.edit\" 1 ") && strstr(a, "4 2 \"posts.edit\" 0 DEFAULT_DENY") && strstr(a, "3 3 \"posts.drop\" 0 DENY") && strstr(a, "5 3 \"posts.edit\" 0 DENY") && strstr(a, "5 1 \"posts.edit\" 0 "), "and what the rules say: a denial wins, what is taken back is gone");
+    CHECK(strstr(a, "0 4 \"posts.edit\" 0 ") && strstr(a, "0  \"posts.edit\" 0 unauthenticated") && strstr(a, "0 1 \"\" 0 unauthenticated") && !strstr(a, "\"|\" 1"), "Nobody, and no permission");
+    LynVal *x = lyn_perms_snapshot(stored), *y = lyn_perms_snapshot(kept), *none = lyn_perms_snapshot(NULL);
+    CHECK(lyn_arr_len(lyn_obj_get(x, "roles")) == 2 && lyn_obj_has(lyn_obj_get(y, "roles"), "writer") && lyn_obj_has(lyn_obj_get(y, "roles"), "helper"), "Both list the roles");
+    CHECK(strcmp(lyn_obj_get_str(lyn_obj_get(lyn_obj_get(y, "roles"), "writer"), "description", ""), "Writes posts") == 0 && lyn_arr_len(lyn_obj_get(y, "audit")) > 10 && lyn_arr_len(lyn_obj_get(x, "audit")) > 10, "and who changed what");
+    CHECK(none->u.o.len == 0, "Without any there is nothing");
+    lyn_free(x); lyn_free(y); lyn_free(none);
+    free(a); free(b);
+    lyn_perms_free(stored); lyn_perms_free(kept);
+    lyn_db_close(db);
+}
+
+static bool token_says(const char *token, const char *typ, const char *list, const char *want) {
+    char why[200] = "";
+    LynVal *c = lyn_token_verify("0123456789abcdef0123456789abcdef", token, typ, NULL, list, why, sizeof(why));
+    bool ok = (c == NULL) == (*want != 0) && strcmp(why, want) == 0;
+    if (!ok) fprintf(stderr, "  \"%s\", not \"%s\"\n", why, want);
+    lyn_free(c);
+    return ok;
+}
+
+/* A token with claims that lyn_token_sign wouldn't write, as one that was over long ago */
+static char *signed_by_hand(const char *claims) {
+    const char *key = "0123456789abcdef0123456789abcdef", *head = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
+    char *h = lyn_b64_encode((const uint8_t *)head, strlen(head), true), *c = lyn_b64_encode((const uint8_t *)claims, strlen(claims), true);
+    LynBuf b;
+    lynbuf_init(&b);
+    lynbuf_appendf(&b, "%s.%s", h, c);
+    uint8_t mac[32];
+    lyn_hmac_sha256((const uint8_t *)key, strlen(key), (const uint8_t *)b.data, b.len, mac);
+    char *m = lyn_b64_encode(mac, 32, true);
+    lynbuf_appendf(&b, ".%s", m);
+    free(h); free(c); free(m);
+    return lynbuf_steal(&b);
+}
+
+static void test_tokens_taken_back(void) {
+    char dir[] = "build/tokens-XXXXXX", list[80];
+    CHECK(mkdtemp(dir) != NULL, "a folder for the list");
+    snprintf(list, sizeof(list), "%s/revoked.json", dir);
+    LynVal *claims = lyn_obj();
+    lyn_obj_set_str(claims, "jti", "one");
+    char *one = lyn_token_sign("0123456789abcdef0123456789abcdef", "access", "api", claims, 60);
+    lyn_obj_set_str(claims, "jti", "two");
+    char *two = lyn_token_sign("0123456789abcdef0123456789abcdef", "access", "api", claims, 60);
+    char *old = signed_by_hand("{\"typ\":\"access\",\"aud\":\"api\",\"jti\":\"old\",\"exp\":1000000000}");
+    lyn_free(claims);
+    CHECK(token_says(one, "access", list, "") && token_says(one, "refresh", list, "invalid token typ") && token_says(old, "access", list, "token expired") && token_says(NULL, "access", list, "missing token"), "No list yet: what the token says counts");
+    CHECK(lyn_token_revoke(list, "one", 0) && !lyn_token_revoke(list, "", 0) && !lyn_token_revoke(NULL, "one", 0), "One is taken back");
+    CHECK(token_says(one, "access", list, "token revoked") && token_says(two, "access", list, "") && !lyn_token_is_revoked(list, "") && !lyn_token_is_revoked(NULL, "one"), "that one only");
+    CHECK(lyn_token_revoke(list, "past", 5) && lyn_token_revoke(list, "two", (int64_t)time(NULL) + 60), "another, and one that is over by itself");
+    CHECK(token_says(one, "access", list, "token revoked") && token_says(two, "access", list, "token revoked"), "both stay taken back");
+    char *all = lyn_read_file_alloc(list, NULL);
+    CHECK(all && !strstr(all, "past"), "what is over isn't kept");
+    static const char *const DAMAGED[] = {"", "{\"one\": 17", "[]", "null"};
+    for (int i = 0; i < 4; i++) {
+        CHECK(lyn_write_file_atomic(list, DAMAGED[i], strlen(DAMAGED[i]), 0600), "damaged");
+        CHECK(token_says(two, "access", list, "token revoked") && !lyn_token_revoke(list, "three", 0), "A list that can't be read lets nobody in, and isn't replaced by one that would");
+        char *now = lyn_read_file_alloc(list, NULL);
+        CHECK(now && strcmp(now, DAMAGED[i]) == 0, "it is as it was");
+        free(now);
+    }
+    free(all); free(one); free(two); free(old);
+    unlink(list);
+    CHECK(rmdir(dir) == 0, "nothing of it is left");
+}
+
+static void test_session_cleared(void) {
+    LynSession s;
+    LynDb *db = lyn_db_open(":memory:");
+    lyn_session_ensure_schema(db);
+    lyn_session_init(&s, "lyn_session", "0123456789abcdef0123456789abcdef", true);
+    lyn_session_use_store(&s, db);
+    lyn_session_set(&s, "cart", lyn_str("two teas"));
+    lyn_session_set(&s, "_user", lyn_json_parse("{\"id\": 7}", NULL, 0));
+    char *was = lyn_strdup(lyn_session_id(&s)), *cookie = lyn_session_cookie_header(&s), *gone = lyn_session_clear_cookie_header(&s);
+    CHECK(*was && strstr(cookie, "; Secure") && strstr(gone, "lyn_session=;") && strstr(gone, "Max-Age=0") && strstr(gone, "; Secure"), "The cookie, and the one that takes it away");
+    lyn_session_clear(&s);
+    CHECK(lyn_session_get(&s, "cart") == NULL && s.dirty && strcmp(was, lyn_session_id(&s)) != 0, "A cleared session is empty, with another id");
+    char value[600];
+    snprintf(value, sizeof(value), "%.*s", (int)strcspn(cookie + 12, ";"), cookie + 12);
+    CHECK(!lyn_session_load(&s, value), "and the old cookie is worth nothing");
+    free(cookie);
+    lyn_session_set(&s, "_user", lyn_json_parse("{\"id\": 7}", NULL, 0));
+    cookie = lyn_session_cookie_header(&s);
+    snprintf(value, sizeof(value), "%.*s", (int)strcspn(cookie + 12, ";"), cookie + 12);
+    CHECK(lyn_session_load(&s, value), "one that is there");
+    lyn_session_end_all(db, "");
+    lyn_session_end_all(db, "8");
+    CHECK(lyn_session_load(&s, value), "goes on when others are signed out");
+    lyn_session_end_all(db, "7");
+    CHECK(!lyn_session_load(&s, value), "and ends with all of that account");
+    free(was); free(cookie); free(gone);
+    lyn_session_free(&s);
+    lyn_db_close(db);
+}
+
 int main(void) {
+    test_permissions_in_memory();
+    test_tokens_taken_back();
+    test_session_cleared();
     printf("=== Lyn-C Core & Security Unit Tests ===\n");
 
     /* 1. Crypto: SHA-256, HMAC, PBKDF2, Ed25519, CT-equal */
@@ -253,7 +401,7 @@ int main(void) {
     int64_t one = lyn_queue_push(&mem, "one", NULL, 0, 0, NULL, NULL, 1), two = lyn_queue_push(&mem, "two", NULL, 0, 0, NULL, NULL, 1);
     for (int i = 0; i < 2; i++) {
         LynVal *next = lyn_queue_pop(&mem, 60);
-        CHECK(next && lyn_queue_fail(&mem, lyn_obj_get_int(next, "id", 0), lyn_obj_get_str(next, "lease", ""), "no ink", NULL), "Queue in memory: a job fails");
+        CHECK(next && lyn_queue_fail(&mem, lyn_obj_get_int(next, "id", 0), lyn_obj_get_str(next, "lease", ""), "no ink"), "Queue in memory: a job fails");
         lyn_free(next);
     }
     CHECK(lyn_queue_pop(&mem, 60) == NULL, "Queue in memory: failed for good");

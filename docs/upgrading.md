@@ -39,7 +39,8 @@ rm -r data                            # the rest is mail.log and the cache
   out of git and out of what you copy to a server. `MAIL_DRIVER=fake` keeps none.
 - **Only if your own code calls them:** `lyn_schedule_due` also gives the position of the task. `lyn_schedule_take` and
   `lyn_schedule_release` lock and unlock the one at a position; the two functions that did it by name are gone.
-  `lyn_resolve_client_ip` gives `""` for an address that isn't known, no longer `127.0.0.1`.
+  What `lyn_queue_fail` is told is for Studio now, and a page that asks for the job hears `The job failed`; `lyn_queue_fail_told` takes a
+  text for each. `lyn_resolve_client_ip` gives `""` for an address that isn't known, no longer `127.0.0.1`.
 
 What is stricter, or answers differently:
 
@@ -63,6 +64,8 @@ What is stricter, or answers differently:
   any more; code that reads `/_lyn/live` itself should only compare numbers.
 - **`@Scheduled` with a time that can't be read** is a warning, no longer an error: the app starts, and that function doesn't run.
 - **Permissions:** when the tables of roles and permissions can't be read, nobody has a permission.
+- **Revoked tokens:** when the file given to `lyn_token_revoke` is there and can't be read or is damaged, every token counts as revoked, and
+  `lyn_token_revoke` answers false. Until 0.3.1 none counted as revoked then, and the next one revoked replaced the list.
 - **`value={true}`** in a field is `1` in the page, as it is in the browser, and `0.0000001` is written `1e-7`, as JavaScript does.
 - **Two pages at one address:** `/post/[id]` and `/post/[slug]` were both accepted, and only the first was ever shown. It is an
   error that names both files.

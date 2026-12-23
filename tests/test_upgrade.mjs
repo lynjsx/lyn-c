@@ -64,6 +64,10 @@ void lyn_app_bootstrap(LynApp *app) {
     lyn_perms_grant_role(app->perms, "editor", "notes.write");
     lyn_perms_define_role(app->perms, "boss", "All");
     lyn_perms_grant_role(app->perms, "boss", "notes.erase");
+    /* what an app could call before, as the examples of v0.3.1 did for a worker of their own */
+    LynVal *none = lyn_queue_pop(NULL, 60);
+    if (!lyn_queue_progress(&app->queue, 99, "x", 5, "m") && !lyn_queue_complete(&app->queue, 99, "x", none) && !lyn_queue_fail(&app->queue, 99, "x", "why")) db_exec("INSERT INTO done VALUES ('old calls')", NULL);
+    db_exec("DELETE FROM done WHERE what = 'old calls'", NULL);
 }\n`,
   'ui/pages/index.lync': `#include "lyn.h"
 // @Endpoint("GET", "/me")
