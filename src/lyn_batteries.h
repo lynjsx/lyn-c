@@ -164,6 +164,7 @@ typedef struct {
     int64_t         next_id;
     LynLive        *live;     /* progress goes to the channel job:<id> */
     pthread_mutex_t mu;
+    bool            away;     /* the last progress, complete or fail said false because the database didn't take it */
 } LynQueue;
 
 void    lyn_queue_init(LynQueue *q, LynDb *db, LynLive *live);

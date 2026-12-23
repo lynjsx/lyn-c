@@ -13,6 +13,8 @@
 #include <time.h>
 #include <unistd.h>
 
+enum { END_WAITS = 30 }; /* seconds, for a database that doesn't take the end of a job */
+
 static void begin(LynReqCtx *rc, LynApp *app, LynVal **req, const char *path) {
     *req = lyn_obj();
     lyn_obj_set_str(*req, "method", "JOB");
@@ -46,14 +48,24 @@ bool lyn_work_one_job(LynApp *app) {
     LynVal *result = lyn_run_job(&rc, job, err, sizeof(err));
     for_visitors = rc.err_status >= 400 && rc.err_status < 500;
     end(&rc, req, what);
-    bool mine = result ? lyn_queue_complete(&app->queue, id, lease, result) : lyn_queue_fail_told(&app->queue, id, lease, for_visitors ? err : NULL, err);
-    lyn_rt_unlock();
+    /* When the database can't take the end of the job now (another program keeps it, or it is away), a moment later: a job
+     * that is done would run again otherwise */
+    bool mine, away;
+    for (time_t until = time(NULL) + END_WAITS;; lyn_rt_lock(), lyn_db_follow(app->db)) {
+        mine = result ? lyn_queue_complete(&app->queue, id, lease, result) : lyn_queue_fail_told(&app->queue, id, lease, for_visitors ? err : NULL, err);
+        away = !mine && app->queue.away;
+        lyn_rt_unlock();
+        if (!away || time(NULL) >= until) break;
+        struct timespec nap = {0, 250000000L};
+        nanosleep(&nap, NULL);
+    }
     if (!result) {
         char *said_so = lyn_mask_message(&app->env, err);
         fprintf(stderr, "[lyn] %s: %s\n", what, said_so);
         free(said_so);
     }
-    if (!mine) fprintf(stderr, "[lyn] %s took longer than its lease and another worker has it now: this result is dropped\n", what);
+    if (away) fprintf(stderr, "[lyn] %s ended, and the database didn't take that in %d seconds: the job may run again\n", what, END_WAITS);
+    else if (!mine) fprintf(stderr, "[lyn] %s took longer than its lease and another worker has it now: this result is dropped\n", what);
     lyn_free(result);
     lyn_free(job);
     return true;

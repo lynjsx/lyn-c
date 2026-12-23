@@ -1,6 +1,8 @@
 // What must not be lost or done twice: live events when the server starts again, and jobs while a request has a
 // transaction open.   node tests/test_restart.mjs
 import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { app, ask, check, done, run, same, serve, sleep, PORT } from './lib.mjs';
 
@@ -25,12 +27,28 @@ LynNode Index(void) {
 `,
   'ui/work.lync': `${H}#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 // @Job("count")
 LynVal *count(LynReqCtx *rc, const LynVal *payload, int64_t id, const char *lease) {
     (void)rc; (void)id; (void)lease;
     FILE *f = fopen(getenv("EFFECTS"), "a");
     if (f) { fprintf(f, "%lld\\n", (long long)lyn_obj_get_int(payload, "n", 0)); fclose(f); }
     return lyn_str("done");
+}
+// @Job("slow")
+LynVal *slow(LynReqCtx *rc, const LynVal *payload, int64_t id, const char *lease) { usleep(1500000); return count(rc, payload, id, lease); }
+// @Endpoint("GET", "/slow")
+LynVal *queue_slow(void) { LynVal *p = lyn_p(lyn_obj()); lyn_obj_set_int(p, "n", 77); return lyn_int(queue_push("slow", p, 0, "")); }
+// @Job("letter")
+LynVal *letter(LynReqCtx *rc, const LynVal *payload, int64_t id, const char *lease) {
+    (void)rc; (void)payload; (void)id; (void)lease;
+    char *s = malloc(8000001);
+    memset(s, 'x', 8000000);
+    s[8000000] = 0;
+    bool ok = mail_send("ann@example.com", "Large", s);
+    free(s);
+    if (!ok) lyn_throw(500, "not sent");
+    return lyn_str("sent");
 }
 // @Job("sync")
 LynVal *sync_all(LynReqCtx *rc, const LynVal *payload, int64_t id, const char *lease) { (void)rc; (void)payload; (void)id; (void)lease; lyn_throw(500, "no answer from redis://app:hunter2secret@cache.example"); return NULL; }
@@ -78,6 +96,12 @@ try {
   same((await news(s, 0)).events.map(e => e.payload), [{ n: 1 }], 'who says no number gets what there is');
   const ahead = next.cursor + 60000; // the clock was set back
   same((await news(s, ahead)).events.map(e => [e.channel, e.payload]).at(0), ['news', null], 'a number that doesn\'t exist yet: the page reads again');
+  const told = await new Promise((done, fail) => {
+    let text = '';
+    const r = http.get(`${s.base}/_lyn/live?channels=news&stream=1&since=${ahead}`, res => { res.on('data', d => text += d); setTimeout(() => { r.destroy(); done(text); }, 1500); });
+    r.on('error', e => { if (!text) fail(e); });
+  });
+  same((told.match(/^data: /gm) || []).length, 1, 'a stream says so once, not at each look');
 } finally { await s.stop(); }
 
 /* ---------------- a job while a request has a transaction open ---------------- */
@@ -93,6 +117,15 @@ try {
   same(effects().sort(), Array.from({ length: jobs }, (_, i) => String(i + 1)), 'each job is done once');
   const left = (await run(['-batch', path.join(dir, 'database/app.sqlite'), '.timeout 5000', "SELECT status || attempts, COUNT(*) FROM lyn_jobs GROUP BY 1; SELECT COUNT(*) FROM notes;"], { bin: 'sqlite3' })).out.trim();
   same(left, `completed1|${jobs}\n0`, 'at the first try, and nothing of the requests is there');
+
+  /* another program keeps the database for longer than a statement waits (5 seconds), when a job ends */
+  const db = path.join(dir, 'database/app.sqlite'), state = async () => (await run(['-batch', '-readonly', db, "SELECT status || attempts FROM lyn_jobs WHERE type = 'slow'"], { bin: 'sqlite3' })).out.trim();
+  await ask(s, '/slow');
+  for (let i = 0; i < 200 && await state() !== 'running1'; i++) await sleep(20);
+  const kept = await run(['-batch', db, '.timeout 5000', 'BEGIN IMMEDIATE', '.shell sleep 8', 'COMMIT'], { bin: 'sqlite3' });
+  same([kept.out.trim(), effects().filter(n => n === '77').length], ['', 1], 'the job ended while the database was kept');
+  for (let i = 0; i < 60 && await state() !== 'completed1'; i++) await sleep(100);
+  same(await state(), 'completed1', 'its end is written down once that is possible, so it doesn\'t run again');
 } finally { await s.stop(); }
 /* ---------------- what a failed job tells, and whom; and one whose data can't be read ---------------- */
 s = await serve(dir, PORT, { env: { EFFECTS: path.join(dir, 'effects.txt'), LYN_JOBS: 'off' } });
@@ -119,4 +152,14 @@ try {
   same(lines(), before + 1, 'only the job whose data is whole ran');
   same([worker.out.includes('no answer from redis:'), worker.out.includes('hunter2secret'), worker.out.includes(CUT)], [true, false, true], 'the terminal says why too, without the password', worker.out);
 } finally { await s.stop(); }
+/* ---------------- a mail server that hangs up in the middle of a mail ---------------- */
+const relay = net.createServer(c => { c.on('error', () => {}); c.write('220 a\r\n'); c.on('data', d => { if (/^DATA/m.test(d)) { c.write('354 b\r\n'); setTimeout(() => c.destroy(), 20); c.pause(); } else c.write('250 c\r\n'); }); });
+await new Promise(r => relay.listen(PORT + 3, '127.0.0.1', r));
+fs.writeFileSync(path.join(dir, '.env'), `MAIL_DRIVER=smtp\nMAIL_FROM=shop@example.com\nSMTP_HOST=127.0.0.1\nSMTP_PORT=${PORT + 3}\n`);
+try {
+  const db = path.join(dir, 'database/app.sqlite'), sql = async q => (await run(['-batch', db, '.timeout 5000', q], { bin: 'sqlite3' })).out.trim();
+  await sql("DELETE FROM lyn_jobs; INSERT INTO lyn_jobs (type, payload, status, available_at, created_at, updated_at) VALUES ('letter', '{}', 'pending', 0, 0, 0)");
+  const worker = await run(['queue:work', dir, '--once']);
+  same([worker.code, await sql("SELECT status || attempts || failure FROM lyn_jobs")], [0, 'pending1not sent'], 'is an error of that job, not the end of the worker');
+} finally { relay.close(); }
 done('Restarts and jobs');
