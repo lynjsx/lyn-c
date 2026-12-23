@@ -66,6 +66,8 @@ LynVal *api_cheap(void) {
 | `db_last_id()` | the `id` of the last `INSERT` |
 | `db_begin()`, `db_commit()`, `db_rollback()` | a transaction |
 
+The line in the log has the statement. Where it names a password or another secret, the texts in it are left out.
+
 ## Row by row in C
 
 ```c

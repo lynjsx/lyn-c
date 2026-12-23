@@ -199,6 +199,7 @@ static void test_tokens_taken_back(void) {
         CHECK(now && strcmp(now, DAMAGED[i]) == 0, "it is as it was");
         free(now);
     }
+    CHECK(token_says(two, "access", dir, "token revoked") && !lyn_token_revoke(dir, "three", 0), "nor one that isn't a file");
     free(all); free(one); free(two); free(old);
     unlink(list);
     CHECK(rmdir(dir) == 0, "nothing of it is left");

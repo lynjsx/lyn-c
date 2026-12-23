@@ -145,6 +145,7 @@ try {
     const rows = `[...document.querySelectorAll('#all > *')].map(${BARE})`;
     const drawn = await p.js(rows);
     check((await ask(server, '/')).text.includes('1e-7<') && drawn[EXPRESSIONS.indexOf('0.0000001')] === '1e-7', 'the server writes a small number as the browser does');
+    same([...(await ask(server, '/')).text.matchAll(/srcset="([^"]*)"/g)].map(m => m[1]), ['/a.png?n=7 1x, /b.png 2x', 'about:blank', 'https://a.test/a.png'], 'the server itself draws no list of pictures with an address that is a script');
     same(drawn.length, EXPRESSIONS.length + MARKUP.length, 'the server draws every row');
     await p.js(`document.querySelector('#toggle').click()`);
     await p.until(`!document.querySelector('#all')`, 'the part goes away');

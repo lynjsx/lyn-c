@@ -64,6 +64,10 @@ What is stricter, or answers differently:
   any more; code that reads `/_lyn/live` itself should only compare numbers.
 - **`@Scheduled` with a time that can't be read** is a warning, no longer an error: the app starts, and that function doesn't run.
 - **Permissions:** when the tables of roles and permissions can't be read, nobody has a permission.
+- **A database file that is moved away or replaced while the app runs:** until 0.3.1 the app went on writing into the old file, and
+  the new one could be damaged. Now statements fail while no file is there, and with another file `lync serve` and
+  `lync queue:work` start again: see [Copies](deploying.md#copies).
+- **The SQL Runner** stops statements that write after ten seconds as well; one without an end held the app until it was killed.
 - **Revoked tokens:** when the file given to `lyn_token_revoke` is there and can't be read or is damaged, every token counts as revoked, and
   `lyn_token_revoke` answers false. Until 0.3.1 none counted as revoked then, and the next one revoked replaced the list.
 - **`value={true}`** in a field is `1` in the page, as it is in the browser, and `0.0000001` is written `1e-7`, as JavaScript does.

@@ -159,6 +159,13 @@ try {
   fs.renameSync(file + '.good', file);
   await until('after a damaged one, a whole one works again', async () => (await ask(s, '/rows')).text.includes('3 rows'));
   check(good.length > 0 && !/signal|Segmentation|Abort|Trap/.test(s.log), 'no crash on the way', [broken.status, s.log]);
+
+  /* a worker beside no server: the job is only in the file that was put there */
+  await s.stop();
+  await sql('VACUUM INTO ' + `'${file}.copy3'`);
+  await sql("INSERT INTO lyn_jobs (type, payload, priority, owner_id, max_attempts, available_at, created_at, updated_at) VALUES ('note', '\"alone\"', 0, '', 1, 0, 0, 0)", file + '.copy3');
+  fs.renameSync(file + '.copy3', file);
+  await until('queue:work alone starts again with another file, too', async () => (await effects()) === 'alone,before,job,new');
 } finally { worker.kill('SIGTERM'); await s.stop(); }
 await until('queue:work ends when it is asked', async () => worker.exitCode !== null);
 check(/\d+ jobs? done/.test(said) && !/signal|not authorized/.test(said + s.log), 'and says how many it did', said);
