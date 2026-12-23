@@ -217,7 +217,7 @@ static void api_overview(LynApp *app, LynHttpResponse *resp) {
     lyn_obj_set_int(o, "recentErrors", (int64_t)errs);
     lyn_obj_set(o, "lastCompile", app->last_compile ? lyn_clone(app->last_compile) : lyn_null());
     lyn_obj_set(o, "env", partly_masked_env(&app->env));
-    lyn_obj_set(o, "framework", lyn_port_framework());
+    lyn_obj_set(o, "framework", lyn_port_framework(app->paths->ext));
     lyn_obj_set(o, "features", lyn_port_studio_features());
     lyn_obj_set(o, "text", lyn_port_studio_text());
     lyn_obj_set_double(o, "refreshMs", ms_since(&t0));
@@ -566,6 +566,8 @@ static void api_db_query(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     if (!app->db) { fail(app, resp, 400, "Database is not connected"); return; }
     char wrong[160] = "", *sql = lyn_body_text(lyn_body(rc->req), "sql", wrong, sizeof(wrong));
     bool allow_write = lyn_body_flag(lyn_body(rc->req), "allowWrite", wrong, sizeof(wrong));
+    const LynVal *given = lyn_obj_get(lyn_body(rc->req), "sql");
+    if (given && (given->type == LYN_INT || given->type == LYN_DOUBLE) && !*wrong) snprintf(wrong, sizeof(wrong), "\"sql\" has to be text");
     if (*wrong) { free(sql); fail(app, resp, 422, wrong); return; }
     if (!*sql) { free(sql); fail(app, resp, 400, "SQL query is required"); return; }
     /* Every visitor's session is in this table: not to be read or changed here, also not as a "write query" */
@@ -671,6 +673,12 @@ static LynVal *payload_of(const LynVal *row) {
     return v ? v : lyn_str(raw);
 }
 
+/* All that is known; what pages can read of the job may be "The job failed" only */
+static const char *why_failed(const LynVal *row) {
+    const char *all = lyn_obj_get_str(row, "failure", "");
+    return *all ? all : lyn_obj_get_str(row, "last_error", "");
+}
+
 static void api_queue(LynApp *app, LynHttpResponse *resp) {
     if (unreadable(app, resp)) return;
     LynVal *o = lyn_obj();
@@ -698,7 +706,7 @@ static void api_queue(LynApp *app, LynHttpResponse *resp) {
         const LynVal *r = lyn_arr_get(rows, i);
         bool running = strcmp(lyn_obj_get_str(r, "status", ""), "running") == 0;
         const char *key = lyn_obj_get_str(r, "unique_key", "");
-        const char *err = lyn_obj_get_str(r, "last_error", "");
+        const char *err = why_failed(r);
         LynVal *j = lyn_obj();
         lyn_obj_set_int(j, "id", lyn_obj_get_int(r, "id", 0));
         lyn_obj_set_str(j, "queue", "default");
@@ -727,7 +735,7 @@ static void api_queue(LynApp *app, LynHttpResponse *resp) {
         lyn_obj_set_str(j, "name", lyn_obj_get_str(r, "type", ""));
         lyn_obj_set_str(j, "payload", lyn_obj_get_str(r, "payload", "")); /* the JSON text: the page shows it as it is */
         lyn_obj_set_str(j, "exception_class", "lyn_throw");
-        set_job_text(app, j, "error_message", lyn_obj_get_str(r, "last_error", ""), false);
+        set_job_text(app, j, "error_message", why_failed(r), false);
         lyn_obj_set(j, "trace", lyn_null());
         lyn_obj_set_int(j, "attempts", lyn_obj_get_int(r, "attempts", 0));
         lyn_obj_set_int(j, "failed_at", lyn_obj_get_int(r, "updated_at", 0));
@@ -735,13 +743,13 @@ static void api_queue(LynApp *app, LynHttpResponse *resp) {
     }
     lyn_free(rows);
     lyn_obj_set(o, "failed", failed);
-    rows = lyn_db_query(app->db, "SELECT id, type, status, progress, progress_msg, last_error, result, updated_at FROM lyn_jobs "
+    rows = lyn_db_query(app->db, "SELECT id, type, status, progress, progress_msg, last_error, failure, result, updated_at FROM lyn_jobs "
                                  "WHERE progress > 0 OR progress_msg <> '' OR status IN ('completed','dead') ORDER BY updated_at DESC, id DESC LIMIT 25", NULL);
     LynVal *progress = lyn_arr();
     for (size_t i = 0; i < lyn_arr_len(rows); i++) {
         const LynVal *r = lyn_arr_get(rows, i);
         const char *st = lyn_obj_get_str(r, "status", "");
-        const char *err = lyn_obj_get_str(r, "last_error", "");
+        const char *err = why_failed(r);
         LynVal *j = lyn_obj();
         lyn_obj_set_int(j, "jobId", lyn_obj_get_int(r, "id", 0));
         lyn_obj_set_str(j, "queue", "default");
@@ -805,6 +813,8 @@ static void api_queue_change(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp, 
 /* =========================================================================
  * Cache: keys, never values
  * ========================================================================= */
+
+#define NO_CACHE "The cache can't be changed: Redis doesn't answer (REDIS_HOST and REDIS_PORT in .env), or this user may not delete files in the cache folder"
 
 static void api_cache(LynApp *app, LynHttpResponse *resp) {
     LynVal *o = lyn_obj(), *list = lyn_cache_list(&app->cache, 200);
@@ -910,10 +920,16 @@ bool lyn_studio_handle(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     else if (IS("cache")) api_cache(app, resp);
     else if (IS("cache/forget")) {
         const LynVal *key = mutation(rc, resp) ? lyn_obj_get(lyn_body(rc->req), "key") : NULL; /* as it is: a key may begin with a blank */
-        if (key && key->type == LYN_STR && key->u.s.len) { LynVal *o = lyn_obj(); lyn_obj_set_bool(o, "ok", lyn_cache_del(&app->cache, key->u.s.ptr)); reply(resp, 200, o); }
+        if (key && key->type == LYN_STR && key->u.s.len) {
+            bool gone = lyn_cache_del(&app->cache, key->u.s.ptr);
+            LynVal *there = gone ? NULL : lyn_cache_list(&app->cache, 1); /* not there, or no answer? */
+            if (gone || there) { LynVal *o = lyn_obj(); lyn_obj_set_bool(o, "ok", gone); reply(resp, 200, o); }
+            else fail(app, resp, 500, NO_CACHE);
+            lyn_free(there);
+        }
         else if (resp->status == 200) fail(app, resp, 422, key && key->type != LYN_NULL && key->type != LYN_STR ? "\"key\" has to be text" : "Missing key");
     }
-    else if (IS("cache/flush")) { if (mutation(rc, resp)) { lyn_cache_flush(&app->cache); reply(resp, 200, ok_obj()); } }
+    else if (IS("cache/flush")) { if (mutation(rc, resp)) { if (lyn_cache_flush(&app->cache)) reply(resp, 200, ok_obj()); else fail(app, resp, 500, NO_CACHE); } }
     else if (IS("profiler")) api_profiler(app, resp);
     else if (IS("profiler/clear")) { if (mutation(rc, resp)) api_profiler_clear(app, resp); }
     else if (IS("live") || IS("schedules")) lyn_studio_activity(app, rc, a, resp);

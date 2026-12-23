@@ -1034,7 +1034,7 @@ static bool server_call(Res *r, Nd *n, const char *name, bool awaited) {
         const LynProto *p = lyn_find_proto(cx->m->pr, name);
         if (!p) return false;
         if (p->sdk) err(cx, n->s, "CALL", "%s() runs on the server only. Call it in a function of your own, with // @Public, // @Auth or // @Permission(\"...\") above it", name);
-        else err(cx, n->s, "CALL", "%s() runs on the server. To call it from here, put it in a .lync file and say above it who may: // @Public (everybody), // @Auth (who is signed in) or // @Permission(\"...\")", name);
+        else err(cx, n->s, "CALL", "%s() runs on the server. To call it from here, put it in a source file of Lyn and say above it who may: // @Public (everybody), // @Auth (who is signed in) or // @Permission(\"...\")", name);
         return true;
     }
     if (!callable(d)) {
@@ -2101,6 +2101,8 @@ static void draw_element(Cx *cx, Nd *n, bool places) {
     } else {
         const char *from = NULL, *want = NULL;
         if (select && value) { OUT("{"); want = val(cx, value); from = tmp(cx); OUT("size_t %s=%s->len;", from, cx->buf); }
+        const Nd *first = !area || !n->n ? NULL : n->v[0]->k == N_HOLE ? n->v[0]->a : n->v[0];
+        if (first && first->str && *first->str == '\n') text_out(cx, "\n"); /* the parser drops one */
         for (int i = 0; i < n->n; i++) draw(cx, n->v[i], places);
         if (from) OUT("lyn_draw_select(%s,%s,%s);}", cx->buf, from, want);
     }

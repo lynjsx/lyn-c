@@ -63,6 +63,9 @@ bool        is_allowed(const char *perm);
 const char *csrf_token(void);
 bool        is_dev(void);   /* a request from this computer while developing: never on a live site */
 void        lyn_throw(int status, const char *msg);
+void        lyn_throw_at(int status, const char *msg, const char *file, int line);
+/* In an app it says where it stands: in the terminal, and to the developer */
+#define lyn_throw(status, msg) lyn_throw_at(status, msg, __FILE__, __LINE__)
 void        lyn_throw_invalid(const LynVal *checked);   /* 422 with what lyn_validate found, shown beside each field */
 
 /* The Admin Console (docs/admin.md): how a tab looks, and functions of plain C in it. For app/boot.c. */

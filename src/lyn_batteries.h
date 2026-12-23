@@ -129,7 +129,8 @@ typedef struct LynLiveStream {
 typedef struct {
     LynVal         *events;          /* array of {cursor, channel, payload, ts} */
     LynVal         *allowed_channels;/* channel_prefix -> required_role_or_public */
-    int64_t         cursor;
+    int64_t         cursor;          /* the newest event's number: the clock's milliseconds, or one more than the last */
+    int64_t         lost;            /* that of the newest event which isn't kept any more, or the start */
     char         *(*job_owner)(void *queue, int64_t job_id); /* set by the queue: the account that queued a job, or NULL; free it */
     void           *queue;
     LynLiveStream  *streams;
@@ -141,6 +142,8 @@ void    lyn_live_free(LynLive *l);
 void    lyn_live_allow_channel(LynLive *l, const char *channel_or_prefix, const char *policy);
 bool    lyn_live_authorize(LynLive *l, const char *channel, const char *user_id, const char *user_role);
 int64_t lyn_live_emit(LynLive *l, const char *channel, const LynVal *payload);
+/* The number that a page starts with: taken before the page reads anything, or a change in between is never heard of */
+int64_t lyn_live_latest(LynLive *l);
 LynVal *lyn_live_since(LynLive *l, const char *channel, int64_t since_cursor, int64_t *latest_cursor_out);
 void    lyn_live_prune(LynLive *l, size_t keep_max);
 char   *lyn_live_etag(int64_t cursor);
@@ -174,7 +177,8 @@ int64_t lyn_queue_push(LynQueue *q, const char *job_type, const LynVal *payload,
 LynVal *lyn_queue_pop(LynQueue *q, int lease_seconds);
 bool    lyn_queue_progress(LynQueue *q, int64_t job_id, const char *lease, int pct, const char *message);
 bool    lyn_queue_complete(LynQueue *q, int64_t job_id, const char *lease, const LynVal *result);
-bool    lyn_queue_fail(LynQueue *q, int64_t job_id, const char *lease, const char *error);
+/* error: for who queued the job; what: for Studio, all that is known. Both may be NULL */
+bool    lyn_queue_fail(LynQueue *q, int64_t job_id, const char *lease, const char *error, const char *what);
 LynVal *lyn_queue_get_job(LynQueue *q, int64_t job_id, const char *requester_id, bool is_admin);
 LynVal *lyn_queue_stats(LynQueue *q);
 LynVal *lyn_queue_list(LynQueue *q, int limit);

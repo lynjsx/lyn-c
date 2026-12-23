@@ -27,9 +27,22 @@ my-app/
 What the app writes while it runs is made when it is needed: `storage/` for [files](storage.md), `.lyn-cache/` for what was
 compiled, the [cache](cache.md), `mail.log` and what [Studio](studio.md#activity) keeps.
 
-Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/` for a team's feature. Every `.lync` file under a
-source folder belongs to the project. C that isn't UI is in `app/`: every `.c` file there is compiled with the app, and every
+Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/` for a team's feature. Every `.lync` and `.lc`
+file under a source folder belongs to the project. C that isn't UI is in `app/`: every `.c` file there is compiled with the app, and every
 `.lync` file can include its headers.
+
+## File extensions
+
+A source file ends in `.lync` or in `.lc`: `card.lync` and `card.lc` are the same kind of file. Use the one you like, or
+both in one project; components, pages, layouts and hot reloading work across them. To switch, rename the files: nothing in them
+changes, and addresses stay the same (`ui/pages/about.lc` is still `/about`).
+
+`"extension"` in `lyn.json` says which one new files get (`lync ui:add`, Studio's UI kit and its generator).
+`lync new my-app --ext=lc` starts an app with it. A component can't be in two files, so having both `card.lync` and
+`card.lc` declare `Card` is an error that names both files. The generators replace or refuse the file that is there, whichever
+extension it has.
+
+Every Lyn port has two extensions: its own `.lyn…` one, and `l` with the language's (`.lpy`, `.lrs`, `.lgo`).
 
 ## lyn.json
 
@@ -39,6 +52,7 @@ source folder belongs to the project. C that isn't UI is in `app/`: every `.c` f
     "sources": ["ui"],
     "pages": "ui/pages",
     "components": "ui/components",
+    "extension": "lync",
     "public": "public",
     "cache": ".lyn-cache",
     "navigation": "spa",
@@ -61,6 +75,7 @@ relative to the folder `lyn.json` is in (absolute paths work too).
 | `sources` | The source folders. A list, or an object as in other ports (`{"ui": ""}`); what stands beside a folder isn't used, because a `.lync` file says its namespace itself | the whole project |
 | `pages` | The pages folder; `false` for none (`@Route` and `@Endpoint` still work) | `ui/pages` |
 | `components` | The components folder: where `lync ui:add`, Studio's UI kit and its generator put components | `ui/components` |
+| `extension` | What new source files end in: `"lync"` or `"lc"`. Files of both are always read | `"lync"` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
 | `cache` | What was compiled, the cache's files, `mail.log` | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"mpa"`; new apps say `"spa"` |

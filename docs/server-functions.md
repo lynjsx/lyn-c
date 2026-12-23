@@ -88,7 +88,8 @@ LynVal *search_teas(const char *word) {
 }
 ```
 
-What `lyn_throw` says is shown to visitors. What goes wrong in the database isn't: that is in the log.
+What `lyn_throw` says is shown to visitors. What goes wrong in the database isn't: that is in the log. With a status of 500 or more
+the log and, while developing, [you at this computer](security.md#who-sees-an-error) also get the file and the line.
 
 ## Is it theirs?
 

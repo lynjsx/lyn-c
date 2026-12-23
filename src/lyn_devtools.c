@@ -39,7 +39,7 @@ static const char *c_version(void) {
     return v;
 }
 
-LynVal *lyn_port_framework(void) {
+LynVal *lyn_port_framework(const char *ext) {
     static const char *const K[] = {"auto", "bool", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum",
                                     "extern", "float", "for", "if", "include", "define", "inline", "int", "int64_t", "long", "return", "short",
                                     "signed", "size_t", "sizeof", "static", "struct", "switch", "typedef", "uint8_t", "union", "unsigned",
@@ -51,7 +51,7 @@ LynVal *lyn_port_framework(void) {
     lyn_obj_set_str(f, "id", "lyn-c");
     lyn_obj_set_str(f, "lang", "c");
     lyn_obj_set_str(f, "version", ver);
-    lyn_obj_set_str(f, "fileExt", ".lync");
+    lyn_obj_set_str(f, "fileExt", ext);
     lyn_obj_set_str(f, "runtime", "C");
     lyn_obj_set_str(f, "runtimeVersion", c_version());
     lyn_obj_set_str(f, "componentsRepo", LYN_COMPONENTS_REPO);

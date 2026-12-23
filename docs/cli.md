@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| `lync new <dir>` | a new app in the [standard layout](project-structure.md); files that are there are left alone |
+| `lync new <dir> [--ext=lc]` | a new app in the [standard layout](project-structure.md); files that are there are left alone. `--ext=lc`: its files end in [`.lc`](project-structure.md#file-extensions) |
 | `lync serve [dir] [--port N] [--host A]` | run it |
 | `lync check [dir]` | report mistakes |
 | `lync build [dir]` | the same; what was compiled is in `.lyn-cache/` |
@@ -44,11 +44,12 @@ The folders, `name`, `database`, `navigation` and `port` are in [Project structu
 
 ## .env
 
-Settings and secrets, one `NAME=value` on a line. What is set in the environment wins.
+Settings and secrets, one `NAME=value` on a line. What is set in the environment wins. A value with blanks at its ends or a `#` in it
+goes in quotes (`"a # b"`); what follows a blank and `#` is a comment.
 
 | | |
 |---|---|
-| `LYN_ENV`, or `APP_ENV` | `production` or `development` (the default) |
+| `LYN_ENV`, or `APP_ENV` | where the app runs. `development` (the default), `dev`, `local`, `test` and `testing` are development, `production` and `prod` production. Any other name counts as production, and the server says so |
 | `APP_KEY` | signs sessions and addresses; 32 characters or more |
 | `TRUSTED_PROXIES` | addresses of your own web servers in front |
 | `LYN_JOBS` | `off`: this server runs no jobs and no schedule |

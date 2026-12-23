@@ -405,7 +405,14 @@ static void put_headers(LynBuf *wire, const LynHttpResponse *resp) {
     for (size_t i = 0; i < resp->headers->u.o.len; i++) {
         const char *hk = resp->headers->u.o.entries[i].key;
         const char *hv = lyn_as_str(resp->headers->u.o.entries[i].val, "");
-        if (!lyn_has_crlf(hk, strlen(hk)) && !lyn_has_crlf(hv, strlen(hv))) lynbuf_appendf(wire, "%s: %s\r\n", hk, hv);
+        if (lyn_has_crlf(hk, strlen(hk)) || lyn_has_crlf(hv, strlen(hv))) continue;
+        lynbuf_appendf(wire, "%s: ", hk);
+        /* An address is ASCII: programs in between read other bytes each in their own way. The rest stays, also a %41 */
+        if (lyn_strcasecmp(hk, "Location") == 0) {
+            for (const unsigned char *p = (const unsigned char *)hv; *p; p++)
+                if (*p > 0x20 && *p < 0x7f) lynbuf_putc(wire, (char)*p); else lynbuf_appendf(wire, "%%%02X", *p);
+        } else lynbuf_puts(wire, hv);
+        lynbuf_puts(wire, "\r\n");
     }
     for (size_t i = 0; i < lyn_arr_len(resp->set_cookies); i++) {
         const char *ck = lyn_as_str(lyn_arr_get(resp->set_cookies, i), "");
@@ -435,14 +442,15 @@ static void send_error(int fd, int status) {
     write_all(fd, out, (size_t)n, now_ms() + 2000);
 }
 
-/* Closing a socket with unread bytes in it makes the system drop the answer on its way out: say
- * "that was all", then read for a moment before closing. */
+/* Closing a socket with unread bytes in it makes the system drop the answer on its way out: say "that was all", then
+ * read on before closing: an upload that is refused, for 5 seconds at most and 1 second without a byte. */
 static void close_gently(int fd) {
-    char sink[8192];
+    char sink[16384];
     shutdown(fd, SHUT_WR);
-    int64_t deadline = now_ms() + 1000;
-    for (size_t total = 0; total < 4 * 1024 * 1024;) {
-        ssize_t n = read_some(fd, sink, sizeof(sink), deadline);
+    int64_t end = now_ms() + 5000;
+    for (size_t total = 0; total < 2 * (size_t)MAX_UPLOAD;) {
+        int64_t next = now_ms() + 1000;
+        ssize_t n = read_some(fd, sink, sizeof(sink), next < end ? next : end);
         if (n <= 0) break;
         total += (size_t)n;
     }
@@ -525,6 +533,17 @@ static void *connection_thread(void *arg) {
     return NULL;
 }
 
+/* One connection too many: also this answer has to arrive, and nobody else waits for it */
+#define MAX_REFUSING 64
+static _Atomic int refusing = 0;
+static void *refuse(void *arg) {
+    int fd = (int)(intptr_t)arg;
+    send_error(fd, 503);
+    close_gently(fd);
+    atomic_fetch_sub(&refusing, 1);
+    return NULL;
+}
+
 static void *accept_loop(void *arg) {
     LynServer *srv = (LynServer *)arg;
     pthread_attr_t at;
@@ -545,10 +564,11 @@ static void *accept_loop(void *arg) {
         fcntl(fd, F_SETFD, FD_CLOEXEC);
         fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
         if (atomic_fetch_add(&srv->connections, 1) >= MAX_CONNECTIONS) {
-            static const char busy[] = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nRetry-After: 2\r\nContent-Length: 0\r\n\r\n";
-            ssize_t ignored = send(fd, busy, sizeof(busy) - 1, 0);
-            (void)ignored;
-            close(fd);
+            pthread_t one;
+            if (atomic_fetch_add(&refusing, 1) >= MAX_REFUSING || pthread_create(&one, &at, refuse, (void *)(intptr_t)fd) != 0) {
+                atomic_fetch_sub(&refusing, 1);
+                close(fd);
+            }
             atomic_fetch_sub(&srv->connections, 1);
             continue;
         }

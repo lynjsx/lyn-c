@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 static void begin(LynReqCtx *rc, LynApp *app, LynVal **req, const char *path) {
     *req = lyn_obj();
@@ -27,26 +28,36 @@ static void end(LynReqCtx *rc, LynVal *req, const char *what) {
     lyn_free(req);
 }
 
+/* From taking a job to noting its end the app belongs to it. All use one connection of the database: a job that is taken
+ * while a request has a transaction open is back in the queue when that is undone, and would run a second time. */
 bool lyn_work_one_job(LynApp *app) {
+    lyn_rt_lock();
     LynVal *job = lyn_queue_pop(&app->queue, LYN_QUEUE_LEASE), *req;
-    if (!job) return false;
+    if (!job) { lyn_rt_unlock(); return false; }
     int64_t id = lyn_obj_get_int(job, "id", 0);
     const char *type = lyn_obj_get_str(job, "type", ""), *lease = lyn_obj_get_str(job, "lease", "");
     LynReqCtx rc;
     char err[512] = "", what[160];
+    bool for_visitors = false; /* 4xx: lyn_throw(422, "..."). What else went wrong is for Studio and the terminal */
     snprintf(what, sizeof(what), "job %lld (%.100s)", (long long)id, type);
     begin(&rc, app, &req, "/_lyn/job");
     LynVal *result = lyn_run_job(&rc, job, err, sizeof(err));
+    for_visitors = rc.err_status >= 400 && rc.err_status < 500;
     end(&rc, req, what);
-    bool mine = result ? lyn_queue_complete(&app->queue, id, lease, result) : lyn_queue_fail(&app->queue, id, lease, err);
-    if (!result) fprintf(stderr, "[lyn] %s: %s\n", what, err);
+    bool mine = result ? lyn_queue_complete(&app->queue, id, lease, result) : lyn_queue_fail(&app->queue, id, lease, for_visitors ? err : "The job failed", err);
+    lyn_rt_unlock();
+    if (!result) {
+        char *said_so = lyn_mask_message(&app->env, err);
+        fprintf(stderr, "[lyn] %s: %s\n", what, said_so);
+        free(said_so);
+    }
     if (!mine) fprintf(stderr, "[lyn] %s took longer than its lease and another worker has it now: this result is dropped\n", what);
     lyn_free(result);
     lyn_free(job);
     return true;
 }
 
-bool lyn_run_task(LynApp *app, size_t index, const char *name, double *ms, char *err, size_t cap) {
+bool lyn_run_task(LynApp *app, size_t index, const char *name, int lock, double *ms, char *err, size_t cap) {
     LynReqCtx rc;
     LynVal *req;
     int status = 200;
@@ -60,8 +71,14 @@ bool lyn_run_task(LynApp *app, size_t index, const char *name, double *ms, char 
     clock_gettime(CLOCK_MONOTONIC, &b);
     *ms = (double)(int64_t)(((b.tv_sec - a.tv_sec) * 1000.0 + (b.tv_nsec - a.tv_nsec) / 1e6) * 100 + 0.5) / 100;
     if (!r && !*err) snprintf(err, cap, "The task failed");
+    if (lock >= 0) close(lock);
+    lyn_schedule_release(&app->schedule, index); /* before it shows as ended: "Run now" would still say that it is running */
     lyn_activity_run_end(app, mark, *ms, r ? NULL : err);
-    if (!r) fprintf(stderr, "[lyn] @Scheduled %s: %s\n", name, err);
+    if (!r) {
+        char *said_so = lyn_mask_message(&app->env, err);
+        fprintf(stderr, "[lyn] @Scheduled %s: %s\n", name, said_so);
+        free(said_so);
+    }
     lyn_free(r);
     return r != NULL;
 }
@@ -71,8 +88,7 @@ bool lyn_work_one_task(LynApp *app, int64_t now) {
     char *name = lyn_schedule_due(&app->schedule, now, &index), err[512];
     double ms = 0;
     if (!name) return false;
-    lyn_run_task(app, index, name, &ms, err, sizeof(err));
-    lyn_schedule_release(&app->schedule, index);
+    lyn_run_task(app, index, name, -1, &ms, err, sizeof(err));
     free(name);
     return true;
 }

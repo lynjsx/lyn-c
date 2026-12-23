@@ -78,6 +78,24 @@ try {
   const maths = path.join(dir, 'ui/actions/maths.lync');
   same(lines(await s.open(maths, '#include "lyn.h"\nint twice(int n) { return n * 2; }\nint thrice(int n) { return n * 3; }\n\n// @Public\nLynVal *bump(LynVal *n) { return lyn_int(lyn_as_int(n, 0) + 1); }\n')), [], 'another file, changed in the editor');
   same(lines(await s.open(index, PAGE('    int k = thrice(3);'))), [], 'its new function is known before it is saved');
+  // A task that never runs is a warning, beside what the C++ compiler says
+  const timer = '\n// @Scheduled("61 * * * *")\nvoid never() {}\n';
+  let w = await s.change(index, CLEAN + timer);
+  same([w.length, w[0]?.severity, /isn't a time/.test(w[0]?.message)], [1, 2, true], 'a time that can\'t be read is a warning', lines(w));
+  w = await s.change(index, PAGE('    int k = twice(nosuchvar);') + timer);
+  same(w.map(x => x.severity).sort(), [1, 2], 'the compiler\'s errors come too', lines(w));
+  w = await s.change(index, CLEAN);
+  same(lines(w), [], 'and both go');
+  // A file that ends in .lc is the same: it knows the names of the .lync files, and they know its names
+  const short = path.join(dir, 'ui/actions/More.lc'), MORE = `#include "lyn.h"\nint thrice(int n);\nint twice(int n);\nint six(int n) { return twice(thrice(n)); }\n`;
+  fs.writeFileSync(short, MORE);
+  same(lines(await s.open(short, MORE)), [], 'a .lc file with names of a .lync one');
+  same(lines(await s.change(short, MORE.replace('thrice(n)', 'nosuchvar'))).length, 1, 'a mistake in it is shown');
+  same(lines(await s.change(short, MORE)), [], 'and goes');
+  w = await s.change(index, PAGE('    int k = six(3);'));
+  same(lines(w), [], 'its functions are known in a .lync file');
+  check(JSON.stringify(await s.ask('textDocument/hover', { textDocument: { uri: 'file://' + short }, position: { line: 0, character: 0 } })).includes('`.lc`'), 'the hover names both');
+  await s.change(index, CLEAN);
   // The examples
   for (const page of ['examples/coop/ui/pages/appliances.lync', 'examples/kanban/ui/pages/index.lync', 'runtime/new/ui/pages/index.lync']) {
     const file = path.join(ROOT, page);
@@ -154,7 +172,7 @@ try {
   check(nf?.length === 1 && nf[0].range.start.line === 3 && /LIMIT/.test(nf[0].message), 'without it: LIMIT is not declared', lines(nf));
   // Other messages: hover, a request it doesn't know, a notification it doesn't know
   const hover = await e.ask('textDocument/hover', { textDocument: { uri: 'file://' + index }, position: { line: 0, character: 0 } });
-  check(/Lyn-C/.test(hover?.result?.contents?.value ?? ''), 'hover', hover);
+  check(/Lyn C/.test(hover?.result?.contents?.value ?? ''), 'hover', hover);
   e.tell('initialized');
   e.tell('$/someNotification');
   const unknown = await e.ask('workspace/noSuchRequest');

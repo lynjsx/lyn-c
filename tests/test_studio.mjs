@@ -53,7 +53,17 @@ LynVal *api_tea(void) { return db_query_one("SELECT * FROM teas WHERE sku = ?", 
 // @Endpoint("POST", "/api/keep")
 LynVal *api_keep(void) { cache_set("report", lyn_str("a slow result"), 600); cache_set("forever", lyn_int(1), 0); queue_push("letter", req_body(), 5, "1"); queue_push("broken", lyn_obj(), 0, ""); return lyn_obj(); }
 // @Endpoint("POST", "/api/fail")
-LynVal *api_fail(void) { db_query("SELECT name FROM users WHERE password_hash = ?", lyn_arr1(lyn_str("hush-hush"))); lyn_throw(500, "It broke"); return NULL; }
+LynVal *api_fail(void) {
+    for (int i = strcmp(req_query("many"), "yes") ? 0 : 60; i > 0; i--) db_query("SELECT 1", NULL);
+    if (!strcmp(req_query("vault"), "yes")) {
+        db_exec("CREATE TABLE IF NOT EXISTS vault (password TEXT)", NULL);
+        db_query("SELECT (SELECT * FROM vault) = ? AS it", lyn_arr1(lyn_str("open-sesame")));
+        db_query("SELECT ? AS name", lyn_arr1(lyn_str("no secret")));
+    }
+    db_query("SELECT name FROM users WHERE password_hash = ?", lyn_arr1(lyn_str("hush-hush")));
+    lyn_throw(500, "It broke");
+    return NULL;
+}
 // @Job("letter")
 LynVal *letter(const LynVal *payload, int64_t job_id, const char *lease) { queue_progress(job_id, lease, 40, "Writing"); return lyn_str(lyn_obj_get_str(payload, "to", "")); }
 // @Job("broken")
@@ -277,7 +287,14 @@ const failed = prof.entries[2];
 shape(failed.queries, [{ sql: 'string', bindings: 'object', rows: 'any', durationMs: 'number' }], 'queries');
 same([failed.queryCount, failed.queries[0].sql.startsWith('SELECT name FROM users'), typeof failed.error], [1, true, 'string'], 'its query and what went wrong');
 check(!JSON.stringify(prof).includes('hush-hush'), 'no secret of a request, a header or a query', JSON.stringify(failed));
-same([(await get('overview')).json.recentErrors, (await post('profiler/clear')).json, (await get('profiler')).json.entries], [1, { ok: true }, []], 'cleared');
+await ask(s, '/api/fail?many=yes', { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } });
+const long = (await get('profiler')).json.entries[0];
+await ask(s, '/api/fail?vault=yes', { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } });
+const vault = (await get('profiler')).json.entries[0].queries.filter(q => q.sql.includes('?')).map(q => q.bindings);
+await post('db/query', { sql: 'DROP TABLE vault', allowWrite: true });
+same([vault[0]?.length, vault[0]?.includes('open-sesame'), vault[1]], [1, false, ['no secret']], 'a value that is compared with a secret column which the statement doesn\'t name');
+same([long.queryCount, long.queries.length], [61, 50], 'of many queries the first 50 are kept, and all counted');
+same([(await get('overview')).json.recentErrors, (await post('profiler/clear')).json, (await get('profiler')).json.entries], [3, { ok: true }, []], 'cleared');
 
 /* ---------------- the kit and the generator ---------------- */
 const cat = (await get('ui/catalog')).json;
@@ -308,7 +325,7 @@ check(r.status === 200 && JSON.stringify(r.json).includes('Mug'), 'it adds one',
 r = await rpc(s, 'app.pages.teas_delete', [1, 1]);
 check(r.status === 200 && !JSON.stringify(r.json).includes('Assam'), 'and deletes one', r.text);
 same((await post('ui/crud', { model: 'teas' })).status, 409, 'not twice');
-const made = (await post('ui/crud', { model: 'OrderItem', fields: 'title:string, count:int, class:string, paid:bool', virtual: true, auth: true })).json;
+const made = (await post('ui/crud', { model: 'OrderItem', fields: 'title:string, count:int, class:string, paid:bool, requires:string', virtual: true, auth: true })).json;
 same([made.ok, made.path, made.component, made.table, made.route], [true, 'ui/pages/order_items.lync', 'OrderItems', 'order_items', '/order_items'], 'a page for a table that isn\'t there yet');
 check(/^database\/migrations\/.*_create_order_items\.sql$/.test(made.migration) && fs.existsSync(path.join(dir, made.migration)), 'with a migration', made);
 check(await settle('/teas'), 'the app goes on');
@@ -316,9 +333,9 @@ for (let i = 0; i < 100 && (await ask(s, '/order_items').catch(() => ({ status: 
 same([(await post('migrations/run')).json.applied.length, (await ask(s, '/order_items')).status], [2, 401], 'for who is signed in');
 const ben = await post('impersonation/start', { id: 2 });
 same((await ask(s, '/order_items', { headers: { Cookie: ben.cookie } })).status, 200, 'and it works');
-r = await rpc(s, 'app.pages.order_items_create', ['A box', 2, 'x', true], ben.cookie);
+r = await rpc(s, 'app.pages.order_items_create', ['A box', 2, 'x', true, 'y'], ben.cookie);
 check(r.status === 200 && JSON.stringify(r.json).includes('A box'), 'with a field that is a word of C', r.text);
-same((await rpc(s, 'app.pages.order_items_create', ['A box', 2, 'x', true])).status, 401, 'nobody else adds one');
+same((await rpc(s, 'app.pages.order_items_create', ['A box', 2, 'x', true, 'y'])).status, 401, 'nobody else adds one');
 same([(await post('ui/crud', {})).status, (await post('ui/crud', { model: 'a b' })).status, (await post('ui/crud', { model: 'Thing' })).status, (await post('ui/crud', { model: 'Thing', fields: 'x y' })).status, (await post('ui/crud', { model: 'lyn_jobs' })).status], [400, 422, 422, 422, 422], 'mistakes');
 
 /* ---------------- the Online Explorer ---------------- */
@@ -336,9 +353,12 @@ same([(await get('ui/remote?repo=../x', X)).status, (await get('ui/remote?branch
 const pre = (await get('ui/remote/preview?file=price/PriceTag.lync', X)).json;
 same([pre.file, pre.kind, pre.source, pre.bundle], ['price/PriceTag.lync', 'lyn', CARD, null], 'its source');
 same([(await get('ui/remote/preview?file=price/README.md', X)).json.kind, (await get('ui/remote/preview', X)).status, (await get('ui/remote/preview?file=../x.lync', X)).status], ['markdown', 400, 502], 'its text');
+const demos = path.join(dir, '.lyn-cache/studio-demos'), twoDaysAgo = Date.now() / 1000 - 2 * 86400;
+for (const [name, old] of [['studio_demo_old', true], ['studio_demo_new', false], ['mine', true]]) { fs.mkdirSync(path.join(demos, name, 'ui'), { recursive: true }); if (old) fs.utimesSync(path.join(demos, name), twoDaysAgo, twoDaysAgo); }
 const demo = await get(`ui/remote/demo?file=price/PriceTag.lync&demo=price/Demo.lync`, { 'Sec-Fetch-Site': 'same-origin' });
 same([demo.status, demo.headers['x-frame-options'], demo.text.includes('<b class="price-tag">42</b>')], [200, 'SAMEORIGIN', true], 'its demo, compiled');
 const drawn = async f => { const r = await get(`ui/remote/demo?file=price/PriceTag.lync&demo=price/${f}.lync`, { 'Sec-Fetch-Site': 'same-origin' }); return [r.status, r.text]; };
+same(fs.readdirSync(demos).filter(n => ['studio_demo_old', 'studio_demo_new', 'mine'].includes(n)).sort(), ['mine', 'studio_demo_new'], 'a demo nobody opened for a day is deleted, and nothing else');
 const [es, et] = await drawn('Env');
 check(es === 200 && et.includes('data-secret="none"') && !et.includes('said aloud'), "a demo doesn't get the environment of the app, and what it prints isn't in its page", et.slice(0, 400));
 const [cs, ct] = await drawn('Crash');
@@ -373,4 +393,35 @@ const bget = async a => (await ask(bare, API + a)).json, bpost = async (a, body 
 const bo = await bget('overview');
 same([typeof bo.dbConnected, (await bget('impersonation')).accounts], ['boolean', []], 'an app without "database"');
 await bare.stop();
+
+/* ---------------- a page for a table with secrets, and with columns that say who may do what ---------------- */
+const HASH = 'pbkdf2-of-ada', accounts = app('studio-accounts', {
+  'app/boot.c': `#include "lyn.h"
+void lyn_app_bootstrap(LynApp *app) {
+    (void)app;
+    db_exec("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT, role TEXT NOT NULL DEFAULT 'member', is_admin INTEGER, password_hash TEXT NOT NULL, remember_token TEXT);"
+            "CREATE TABLE IF NOT EXISTS keys (token TEXT PRIMARY KEY, name TEXT) WITHOUT ROWID", NULL);
+    db_exec("INSERT OR IGNORE INTO users VALUES (1,'Ada','ada@example.com','admin',1,'${HASH}','remember-ada')", NULL);
+}\n`,
+  'ui/pages/index.lync': '#include "lyn.h"\nLynNode Index(void) { return <p>x</p>; }\n' });
+const keep = await serve(accounts, PORT);
+try {
+  const make = async body => (await ask(keep, API + 'ui/crud', { method: 'POST', headers: X, body: JSON.stringify(body) }));
+  const appears = async text => { for (let i = 0; i < 400; i++) { const r = await ask(keep, '/users').catch(() => null); if (r?.status === 200 && r.text.includes(text)) return r; await sleep(100); } return {}; };
+  const file = path.join(accounts, 'ui/pages/users.lync'), code = () => fs.readFileSync(file, 'utf8'), comment = () => code().split('\n').filter(l => l.startsWith('// Not on this page'));
+  same((await make({ model: 'User' })).status, 200, 'a page for the accounts');
+  const shown = await appears('ada@example.com'), HIDDEN = [HASH, 'remember-ada', 'password_hash', 'remember_token', 'is_admin'];
+  same(HIDDEN.filter(h => shown.text?.includes(h)), [], 'its page has none of the secrets', shown.text);
+  same([/password/, /remember_token/, /is_admin/, /\brole\b(?!=")/].filter(h => code().split('\n').some(l => !l.startsWith('//') && h.test(l))).map(String), [], 'nor asks for them, or for who may do what');
+  same(comment(), ['// Not on this page: role, which says who may do what. It is NOT NULL: a new row gets the default of the column.', '// Not on this page: password_hash, a secret. It is NOT NULL: adding a row fails until the function below that adds one gives it a value.'], 'it says which ones a row must have');
+  const gone = await rpc(keep, 'app.pages.users_delete', [99, 1]), added = await rpc(keep, 'app.pages.users_create', ['Bo', 'bo@example.com']);
+  same([gone.status, gone.text.includes('ada@example.com'), HIDDEN.filter(h => gone.text.includes(h)), added.status], [200, true, [], 422], 'what its functions give back neither');
+  same((await make({ model: 'users', fields: 'name:string, role:string, password_hash:string', force: true })).status, 200, 'who names the columns gets them');
+  const named = await appears('<th>Role</th>');
+  same([named.text?.includes('ada@example.com'), named.text?.includes(HASH), comment()], [false, true, []], 'just these');
+  const by = await rpc(keep, 'app.pages.users_create', ['Bo', 'editor', 'x']);
+  same([by.status, by.text.includes('editor')], [200, true], 'and can add a row', by.text);
+  const keys = await make({ model: 'keys' });
+  same([keys.status, /no key of one column that a page may show/.test(keys.json.error)], [422, true], 'no page whose rows are found by a secret');
+} finally { await keep.stop(); }
 done('Studio');

@@ -182,7 +182,7 @@ try {
   for (const [a, b, field] of [['env/reveal', { key: ['API_TOKEN'] }, 'key'], ['db/query', { sql: 5.5, allowWrite: 'yes' }, 'allowWrite'], ['db/query', { sql: 'DELETE FROM empty_one', allowWrite: 'yes' }, 'allowWrite'], ['db/query', { sql: 'DELETE FROM empty_one', allowWrite: 2 }, 'allowWrite'],
     ['db/query', { sql: 'DELETE FROM empty_one', allowWrite: [1] }, 'allowWrite'], ['db/query', { sql: { a: 1 } }, 'sql'], ['db/query', { sql: 'SELECT 1\0; DELETE FROM users' }, 'sql'], ['queue/work', { maxJobs: 'all' }, 'maxJobs'], ['queue/work', { maxJobs: 0 }, 'maxJobs'], ['queue/work', { queue: 3.5, maxJobs: 1.5 }, 'maxJobs'],
     ['queue/retry', { id: 1.5 }, 'id'], ['queue/retry', { id: 'one' }, 'id'], ['queue/retry', { id: -1 }, 'id'], ['queue/forget', { id: '1x' }, 'id'], ['queue/forget', { all: 'yes' }, 'all'], ['queue/forget', { id: '99999999999999999999' }, 'id'], ['cache/forget', { key: 7.5 }, 'key'],
-    ['impersonation/start', { id: { $gt: 0 } }, 'id'], ['impersonation/start', { id: true }, 'id'], ['ui/add', { name: 'Card', force: 'maybe' }, 'force'], ['ui/add', { name: [] }, 'name'], ['ui/crud', { model: {} }, 'model'], ['ui/crud', { model: 'X', auth: 'on' }, 'auth'], ['ui/export', { file: 'ui/pages/index.lync', author: {} }, 'author'],
+    ['impersonation/start', { id: { $gt: 0 } }, 'id'], ['impersonation/start', { id: true }, 'id'], ['ui/add', { name: 'Card', force: 'maybe' }, 'force'], ['ui/add', { name: [] }, 'name'], ['db/query', { sql: 7 }, 'sql'], ['db/query', { sql: 1.5, allowWrite: true }, 'sql'], ['ui/crud', { model: {} }, 'model'], ['ui/crud', { model: 'X', auth: 'on' }, 'auth'], ['ui/export', { file: 'ui/pages/index.lync', author: {} }, 'author'],
     ['ui/install', { bundle: { schema: 'lyn-ui/v1' } }, 'bundle'], ['ui/remote/install', { file: 'a.lync', commit: 7.5 }, 'commit'], ['ui/remote/install', { file: 'a.lync', commit: 'main' }, 'commit'], ['ui/remote/install', { file: 'a.lync', repo: ['x/y'] }, 'repo']]) {
     const r = await post(a, b);
     check(r.status === 422 && r.json?.error?.includes(`"${field}"`), `${a}: ${JSON.stringify(b)} names ${field}`, `${r.status} ${r.text}`);
@@ -263,6 +263,21 @@ try {
     await ask(s, '/_lyn/rpc', { method: 'POST', body, headers: { 'Content-Type': type, 'X-Lyn-Rpc': '1' } });
   const seen = await get('profiler');
   same([seen.json.entries.length > 1, seen.text.includes(SECRET), seen.json.entries.some(e => e.uri.includes('q=tea'))], [true, false, true], 'in addresses, headers, arguments and bodies, whole or not');
+  /* An address inside an address, however often it is encoded, also in headers and in what a form sends */
+  await post('profiler/clear');
+  const NEXT = ['/reset?token=nest-nest-1', '%2Freset%3Ftoken%3Dnest-nest-2', '%252Freset%253Fa%253D1%2526token%253Dnest-nest-3', '%2Freset%3Fa%3D1%26api_key%3Dnest-nest-4'];
+  for (const n of NEXT) await ask(s, `/?next=${n}&b=2`, { headers: { 'X-Forwarded-Uri': `/?next=${n}`, 'X-Came-From': `/login?next=${n}`, Referer: `http://localhost/login?next=${n}` } });
+  await ask(s, '/_lyn/rpc', { method: 'POST', body: `next=${encodeURIComponent('/reset?token=nest-nest-5')}&note=kept-note`, headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Lyn-Rpc': '1' } });
+  await ask(s, '/?next=%2Fteas%3Fpage%3D2&q=100%25', { headers: { 'X-Came-From': '/login?next=%2Fteas%3Fpage%3D3' } });
+  await ask(s, '/?other=1', { headers: { 'X-Came-From': 'https://ann:nest-nest-6@example.com/teas' } });
+  const nested = await get('profiler');
+  same([nested.json.entries.length, nested.text.match(/nest-nest-\d/g), ['page%3D2', 'page%3D3', '100%25', 'b=2', 'kept-note', 'example.com/teas'].filter(t => !nested.text.includes(t))], [7, null, []], 'an address inside an address keeps its secret to itself, and the rest is shown');
+  /* Thousands of secrets in one request: nobody waits for them to be looked for */
+  await post('profiler/clear');
+  const secrets = Array.from({ length: 5000 }, (_, i) => `{"password":"many-many-${i}"}`), t2 = Date.now();
+  await ask(s, '/_lyn/rpc', { method: 'POST', body: `{"fn":"a","args":[${secrets}],"text":"${'many words '.repeat(28000)}"}`, headers: { 'Content-Type': 'application/json', 'X-Lyn-Rpc': '1' } });
+  const took = Date.now() - t2, lots = await get('profiler');
+  same([took < 1500, lots.json.entries.length, /many-many-/.test(lots.text)], [true, 1, false], `5,000 secrets in ${took} ms`);
   /* In a path too, where the route calls it one: also as somebody else writes it, short, in Referer and in Location */
   await post('profiler/clear');
   const echo = [];

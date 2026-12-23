@@ -30,6 +30,7 @@ LynNode Index(void) {
     return <main><p>{n.n} items</p>{list.map((x) => <Part n={x} />)}<button onClick={() => { t = await size(t); }}>{t}</button></main>;
 }
 `,
+  'ui/pages/away.lync': '#include "lyn.h"\nLynNode Away(LynVal *props) {\n    Page_redirect(lyn_prop_str(props, "next", ""));\n    return <p>gone</p>;\n}\n',
   'ui/part.lync': '#include "lyn.h"\nLynNode Part(LynVal *props) {\n    int64_t n = lyn_prop_int(props, "n", 0);\n    return <i>{n}</i>;\n}\n',
   'ui/api.lync': `#include "lyn.h"
 #include <signal.h>
@@ -43,6 +44,8 @@ LynVal *half(void) { db_begin(); db_exec("INSERT INTO items (name) VALUES ('half
 LynVal *publish(void) { LynVal *a = lyn_obj(), *b = lyn_obj(); lyn_obj_set_int(a, "n", 1); lyn_obj_set_int(b, "n", 2); live_emit("news", a); live_emit("other", b); return lyn_obj(); }
 // @Endpoint("GET", "/jobs")
 LynVal *addJobs(void) { for (int i = 0; i < 60; i++) queue_push("note", lyn_arr1(lyn_str("hello")), 0, ""); queue_push("nobody", lyn_obj(), 0, ""); return lyn_obj(); }
+// @Endpoint("GET", "/to")
+void to(void) { Page_redirect(req_query("next")); }
 // @Job("note")
 LynVal *noteJob(LynReqCtx *rc, const LynVal *payload, int64_t id, const char *lease) { (void)rc; (void)payload; (void)lease; db_exec("INSERT INTO runs (n) VALUES (?)", lyn_arr1(lyn_int(id))); return lyn_str("done"); }
 `,
@@ -62,6 +65,16 @@ try {
   // C1
   for (const kb of [1, 7, 8, 9, 64, 150]) same((await rpc(s, 'size', ['b'.repeat(kb * 1024)])).json, { ok: true, result: String(kb * 1024) }, `a body of ${kb} KB arrives whole`);
   same((await rpc(s, 'size', ['b'.repeat(1100 * 1024)])).status, 413, 'more than 1 MB is refused');
+  // an answer that is given before the whole request was read arrives all the same: the visitor is still sending
+  for (const [what, type, mb] of [['a body', 'application/json', 12], ['an upload', 'multipart/form-data; boundary=x', 58]])
+    same((await ask(s, '/_lyn/rpc', { method: 'POST', headers: { 'Content-Type': type, 'X-Lyn-Rpc': '1' }, body: Buffer.alloc(mb * 1024 * 1024, 98) }).catch(e => ({ status: e.code }))).status, 413, `${what} of ${mb} MB is refused, and the visitor hears it`);
+  // an address in a header is ASCII, whoever writes it
+  for (const [next, want] of [['/%C4%AF/other.example', '/%C4%AF/other.example'], ['/%C4%8D%C4%8A', '/%C4%8D%C4%8A'], ['/ok%3Fa=1%202', '/ok?a=1%202'], ['/tea%2541%25C4', '/tea%41%C4']]) {
+    for (const [url, code] of [['/to', 302], ['/away', 302]]) {
+      const head = (await raw(s, `GET ${url}?next=${next} HTTP/1.1\r\nHost: localhost\r\n\r\n`)).split('\r\n\r\n')[0].split('\r\n');
+      same([status(head[0]), head.filter(l => /^location:/i.test(l)).map(l => l.slice(10)), head.filter(l => !/^[A-Za-z-]+: |^HTTP/.test(l))], [code, [want], []], `${url} to ${next}`);
+    }
+  }
   // an object with a great many keys costs no more than its bytes
   const keys = Array.from({ length: 100000 }, (_, i) => i.toString(36)), began = performance.now();
   same((await ask(s, '/_lyn/rpc', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Lyn-Rpc': '1' }, body: `{"fn":"nobody","args":[{${keys.map(k => `"${k}":1`)}}]}` })).status, 404, 'an object of 100,000 keys is read');
@@ -109,9 +122,12 @@ try {
   slow.forEach(c => c.destroy());
   // more connections than there are places
   let told = '';
-  const many = Array.from({ length: 300 }, () => { const c = net.connect(PORT, '127.0.0.1'); c.on('error', () => {}); c.on('data', d => told += d); c.write('GET / HT'); return c; });
+  let whole = 0, reset = 0;
+  const many = Array.from({ length: 300 }, () => { const c = net.connect(PORT, '127.0.0.1'); let mine = ''; c.on('error', () => { if (!mine) reset++; }); c.on('data', d => mine += d); c.on('end', () => { if (/^HTTP\/1\.1 503 [^]*503 Service Unavailable\n$/.test(mine)) whole++; }); c.on('data', d => told += d); c.write('GET / HT'); return c; });
   for (let i = 0; i < 100 && !told; i++) await sleep(25);
   check(/^HTTP\/1\.1 503 [^]*Retry-After: 2/.test(told), 'too many connections are told to come back', told.slice(0, 200));
+  for (let i = 0; i < 100 && whole < 40; i++) await sleep(25);
+  check(whole >= 40 && reset === 0, 'each of them, and none is cut off', [whole, reset]);
   many.forEach(c => c.destroy());
   for (let i = 0; i < 100 && (await ask(s, '/').catch(() => ({}))).status !== 200; i++) await sleep(50);
   same((await ask(s, '/')).status, 200, 'and afterwards all is well');
@@ -165,7 +181,7 @@ try {
   check(workers.every(w => w.code === 0), 'three queue:work processes', workers.map(w => w.out));
   same(await sql("SELECT COUNT(*), COUNT(DISTINCT n) FROM runs"), '60|60', 'every job ran once');
   same(await sql("SELECT status, COUNT(*), MAX(attempts) FROM lyn_jobs WHERE type='note' GROUP BY status"), 'completed|60|1', 'and is done');
-  check(/nobody|handler|function/i.test(await sql("SELECT last_error FROM lyn_jobs WHERE type='nobody'")), 'a job nobody does says so');
+  check(/nobody|handler|function/i.test(await sql("SELECT failure FROM lyn_jobs WHERE type='nobody'")), 'a job nobody does says so');
 } finally { await s.stop(); }
 await sql("DELETE FROM runs; DELETE FROM lyn_jobs;");
 s = await serve(dir, PORT);
@@ -215,4 +231,14 @@ const taken = await serve(dir, PORT, { env: { LYN_JOBS: 'off' } });
 const second = await run(['serve', dir, '--port', String(PORT)]);
 check(second.code !== 0 && /cannot listen/.test(second.out), 'a port that is taken is an error', second.out);
 await taken.stop();
+
+// ---- a slip in the name of where the app runs doesn't open the tools of development ----
+for (const [name, dev] of [['prodution', false], ['staging', false], ['PROD', false], ['Local', true], ['testing', true]]) {
+  const q = await serve(app('server-env', { 'ui/pages/index.lync': '#include "lyn.h"\nLynNode Index(void) { return <p>x</p>; }\n', 'ui/api.lync': '#include "lyn.h"\n// @Endpoint("GET", "/crash")\nvoid crash(void) { *(volatile int *)0 = 1; }\n', '.env': `LYN_ENV=\nAPP_ENV=${name}\nAPP_KEY=0123456789abcdef0123456789abcdef\n` }), PORT, { env: { LYN_JOBS: 'off' } });
+  const tools = [];
+  for (const u of ['/_lyn/studio', '/_lyn/studio/api/overview', '/_lyn/hmr']) { const r = await fetch(`http://127.0.0.1:${PORT}${u}`, { signal: AbortSignal.timeout(20000) }); tools.push(r.status === 200); await r.body?.cancel(); }
+  if (name === 'prodution') { await ask(q, '/crash').catch(() => {}); await sleep(1500); }
+  await q.stop();
+  same([tools, q.log.split(`APP_ENV is "${name}"`).length - 1, /as in production/.test(q.log)], [[dev, dev, dev], ['prodution', 'staging'].includes(name) ? 1 : 0, ['prodution', 'staging'].includes(name)], `APP_ENV=${name}`, q.log);
+}
 done('Server');

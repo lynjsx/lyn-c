@@ -222,7 +222,6 @@ static LynVal *ann_args(Cur *c, const AnnSpec *a, char *why, size_t cap) {
         if (!ok || lyn_as_str(lyn_arr_get(args, 1), "")[0] != '/') { snprintf(why, cap, "it takes a method and a path that starts with /"); goto bad; }
     }
     if (strcmp(a->name, "Route") == 0 && *a0 != '/') { snprintf(why, cap, "the path starts with /"); goto bad; }
-    if (strcmp(a->name, "Scheduled") == 0 && !lyn_cron_valid(a0)) { snprintf(why, cap, "\"%s\" isn't a time: minute hour day month weekday", a0); goto bad; }
     if ((strcmp(a->name, "Namespace") == 0 || strcmp(a->name, "Use") == 0)) {
         bool ok = !isdigit((unsigned char)*a0) && *a0 != '.';
         for (const char *p = a0; *p; p++) ok = ok && ((lyn_word_char(*p) && *p != '$') || (*p == '.' && lyn_word_char(p[1]) && !isdigit((unsigned char)p[1])));
@@ -1059,7 +1058,15 @@ static void describe_fn(const LynModule *m, const LynDecl *d, LynVal *ast) {
     }
     if (lyn_obj_has(an, "Scheduled")) {
         LynVal *o = base_of(m, d);
-        lyn_obj_set_str(o, "cron", lyn_as_str(lyn_arr_get(lyn_obj_get(lyn_obj_get(an, "Scheduled"), "_args"), 0), ""));
+        const LynVal *when = lyn_obj_get(an, "Scheduled");
+        const char *cron = lyn_as_str(lyn_arr_get(lyn_obj_get(when, "_args"), 0), "");
+        lyn_obj_set_str(o, "cron", cron);
+        if (!lyn_cron_valid(cron)) { /* no error: the app starts, and the other tasks run */
+            char why[400];
+            snprintf(why, sizeof(why), "@Scheduled(\"%.100s\") isn't a time: minute hour day month weekday. %.200s doesn't run", cron, d->name);
+            lyn_obj_set_int(o, "line", lyn_src_line(&m->src, (size_t)lyn_obj_get_int(when, "_pos", (int64_t)d->name_at)));
+            lyn_obj_set_str(o, "problem", why);
+        }
         lyn_obj_set_str(o, "fn", d->qname);
         lyn_arr_push(lyn_obj_get(ast, "scheduled"), o);
     }
@@ -1173,7 +1180,7 @@ static LynCompileResult **compile_all(const char *root, const char *const *paths
         m->ns = "";
         m->src = (LynSrc){.path = paths[i], .text = texts[i], .len = strlen(texts[i]), .errors = out[i]->errors, .mem = &pr.mem};
         if (missing) lyn_src_error(&m->src, 0, "FILE", "This file can't be read");
-        else if (whole != m->src.len) lyn_src_error(&m->src, m->src.len, "SYNTAX", "There is a character with the number 0 here. A .lync file is text");
+        else if (whole != m->src.len) lyn_src_error(&m->src, m->src.len, "SYNTAX", "There is a character with the number 0 here. A source file is text");
         else read_module(m);
     }
     for (size_t i = 0; i < n; i++) name_decls(&pr.m[i]);
@@ -1271,7 +1278,7 @@ LynVal *lyn_graph_files(const char *root, const char *const *paths, size_t n, co
         m->ns = "";
         m->src = (LynSrc){.path = paths[i], .text = texts[i], .len = strlen(texts[i]), .errors = errs[i], .mem = &pr.mem};
         if (missing) lyn_src_error(&m->src, 0, "FILE", "This file can't be read");
-        else if (len != m->src.len) lyn_src_error(&m->src, m->src.len, "SYNTAX", "There is a character with the number 0 here. A .lync file is text");
+        else if (len != m->src.len) lyn_src_error(&m->src, m->src.len, "SYNTAX", "There is a character with the number 0 here. A source file is text");
         else read_module(m);
     }
     for (size_t i = 0; i < n; i++) name_decls(&pr.m[i]);

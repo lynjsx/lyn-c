@@ -31,6 +31,8 @@ rm -r data                            # the rest is mail.log and the cache
   in `lyn.json` and no file, SQLite starts with an empty database.
 - `lync check` now fails for a key in `lyn.json` that holds the wrong kind of value, and the server names it. A `sources` or
   `bootstrap` that can't be read stops the server.
+- **A second file extension:** a source file may end in `.lc` as well as in `.lync`: see [File extensions](project-structure.md#file-extensions).
+  Files that end in `.lc` already and are something else have to go out of the source folders.
 - **Redis:** the cache's keys now begin with `lyn:cache:`. What was kept under the old names is worked out again.
 
 - **Mail:** while developing, the last mails are kept in `.lyn-cache/studio` for [Studio](studio.md#activity). Keep `.lyn-cache`
@@ -38,6 +40,34 @@ rm -r data                            # the rest is mail.log and the cache
 - **Only if your own code calls them:** `lyn_schedule_due` also gives the position of the task. `lyn_schedule_take` and
   `lyn_schedule_release` lock and unlock the one at a position; the two functions that did it by name are gone.
   `lyn_resolve_client_ip` gives `""` for an address that isn't known, no longer `127.0.0.1`.
+
+What is stricter, or answers differently:
+
+- **`LYN_ENV` and `APP_ENV`:** a name that Lyn doesn't know, such as `staging` or a slip like `prodution`, now counts as production;
+  until 0.3.1 it was development, with Studio open to this computer. The server names it. For development write `development`, `dev`, `local`,
+  `test` or `testing`.
+- **`.env`:** a `#` after a blank begins a comment, also behind a quoted value: write `NAME="a # b"` for a value that has one. A
+  `.env` that is there and can't be read, or isn't text, stops the server.
+- **Errors while developing:** a `lyn_throw` with 500 or more comes with `file` and `line` in JSON, for a browser on this computer.
+  The page of an app that doesn't compile is for that browser only too; everybody could see it until 0.3.1. Through a tunnel or a
+  proxy, and at a phone in your network, it says only that something failed. Passwords are masked in what such a `lyn_throw` says.
+- **Failed jobs:** `last_error` says `The job failed`, unless the job called `lyn_throw` with a status from 400 to 499. If a page of
+  yours shows `last_error`, use such a status for what visitors may read. Studio and the terminal have the reason.
+- **What a job gets:** a text or a number that was queued arrives as that (`lyn_as_str(payload, "")`), no longer as its JSON
+  (`"\"hello\""`). Objects and lists arrive as before. A job whose data can't be read fails; it ran with something else before.
+- **Pages made by Studio's "Create CRUD"** now add and delete rows as well. They leave out secrets, as before, and columns that say
+  who may do what (`role`, `is_admin`, `permissions`, ...). A page that you made until 0.3.1 (`ui/pages/users_table.lync`) goes on and
+  still lists those: make it again, and delete the old file.
+- **A redirect's address** is percent-encoded where it has letters outside ASCII or blanks: `/café` goes out as `/caf%C3%A9`.
+- **Live values:** the number of an event is a time now, so that pages that stay open over a restart miss nothing. It isn't 1, 2, 3
+  any more; code that reads `/_lyn/live` itself should only compare numbers.
+- **`@Scheduled` with a time that can't be read** is a warning, no longer an error: the app starts, and that function doesn't run.
+- **Permissions:** when the tables of roles and permissions can't be read, nobody has a permission.
+- **`value={true}`** in a field is `1` in the page, as it is in the browser, and `0.0000001` is written `1e-7`, as JavaScript does.
+- **Two pages at one address:** `/post/[id]` and `/post/[slug]` were both accepted, and only the first was ever shown. It is an
+  error that names both files.
+- **`"database"` in `lyn.json`** takes the path of a file. An address (`file:app.sqlite`) is an error; it made a folder of that name.
+- **Fields:** what somebody typed before the page's JavaScript ran stays there when it starts. See [Forms](forms.md#fields).
 
 The **Admin Console** and **Studio** are new:
 

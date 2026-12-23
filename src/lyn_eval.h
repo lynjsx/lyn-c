@@ -50,6 +50,7 @@ typedef struct {
     char   file_cache[4096];   /* CACHE_DRIVER=file */
     char   mail_log[4096];     /* MAIL_DRIVER=log */
     char   navigation[8];      /* "spa" or "mpa" */
+    char   ext[12];            /* what a new source file ends in: LYN_EXT or LYN_EXT_SHORT */
     int    port;
 } LynPaths;
 
@@ -104,7 +105,8 @@ struct LynApp {
     LynVal         *services;     /* auto-discovered @Service endpoints */
     char           *layout_comp;
     char           *notfound_comp;
-    char           *error_page;
+    char           *error_page;   /* an app that doesn't compile: the page that says why, for the developer */
+    char           *error_text;   /* the same as text, for code that asks */
     char            code_version[17];
     LynVal         *profiler_reqs;
 };
@@ -128,6 +130,7 @@ struct LynReqCtx {
     LynContext  ctx;
     LynVal     *req;          /* { method, path, query, params, headers, cookies, body, raw_body, files, ip } */
     LynVal     *user;         /* authenticated user object or NULL */
+    int64_t     live_from;    /* the number of the newest live event when the request came */
     int         island_seq;
     bool        needs_lyn;
     bool        needs_blocks;
@@ -143,6 +146,8 @@ struct LynReqCtx {
     int         retry_after;
     int         err_status;
     char        err_msg[512];
+    const char *err_file;     /* where lyn_throw stands, a text of the compiled app; NULL when it isn't known */
+    int         err_line;
     LynVal     *err_fields;   /* {field: [message]} of lyn_throw_invalid, or NULL */
 
     /* Request-scoped pool (auto-freed in lyn_req_free) */
@@ -177,7 +182,10 @@ void    lyn_req_logout(LynReqCtx *rc);
 /* The account's row now, without looking at the session; NULL when it is gone or there is no table. mark: tells one
  * stored password from another */
 LynVal *lyn_account_row(LynApp *app, const LynVal *id, char mark[17]);
-/* The table with the accounts, for the Admin Console and Studio: "auth" in lyn.json, else a table users or members */
+/* The table with the accounts, for the Admin Console and Studio: "auth" in lyn.json, else a table users or members.
+ * LYN_ACCOUNTS_UNKNOWN: the database can't be read, which isn't the same as an app without accounts */
+enum { LYN_ACCOUNTS_UNKNOWN = -1, LYN_ACCOUNTS_NONE, LYN_ACCOUNTS_THERE };
+int     lyn_app_accounts(const LynApp *app, char out[97]);
 bool    lyn_app_accounts_table(const LynApp *app, char out[97]);
 
 char   *lyn_app_css_version(const LynApp *app);

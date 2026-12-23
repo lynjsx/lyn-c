@@ -8,6 +8,7 @@
 #include "lyn_crypto.h"
 #include "lyn_devtools.h"
 #include "lyn_lang.h"
+#include "lyn_project.h"
 #include "lyn_runtime_files.h"
 
 #include <arpa/inet.h>
@@ -294,6 +295,12 @@ bool lyn_http_dev_allowed(const LynApp *app, const LynVal *req, const char **why
     if (!lyn_http_is_this_computer(req, why)) return false;
     if (lyn_http_is_cross_site(req)) { *why = "not from another site"; return false; }
     return true;
+}
+
+/* What an error tells (its message, paths, source code) is for the developer: a browser at this computer, by the rule that
+ * Studio has, and never in production */
+bool lyn_http_sees_errors(const LynApp *app, const LynVal *req) {
+    return app && !lyn_env_is_prod(&app->env) && lyn_http_is_this_computer_as(app, "LYN_STUDIO_HOSTS", req, NULL);
 }
 
 /* Signing in to the Admin Console with one click and no password: for the developer at this computer, until LYN_ADMIN_PASSWORD
@@ -599,6 +606,14 @@ static void with_fields(LynReqCtx *rc, LynVal *out) {
     if (rc->err_fields) lyn_obj_set(out, "errors", lyn_clone(rc->err_fields));
 }
 
+/* The error in an answer in JSON. What lyn_throw says is for everybody; where a server's fault (5xx) was said is for the developer */
+static void set_error(LynReqCtx *rc, LynVal *out, const char *msg) {
+    lyn_obj_set_str(out, "error", msg);
+    if (rc->err_status < 500 || !rc->err_line || !lyn_http_sees_errors(rc->app, rc->req)) return;
+    lyn_obj_set_str(out, "file", lyn_paths_rel(rc->app->paths, rc->err_file));
+    lyn_obj_set_int(out, "line", rc->err_line);
+}
+
 static void handle_rpc(LynReqCtx *rc, LynHttpResponse *resp) {
     LynVal *headers = lyn_obj_get(rc->req, "headers");
     if (strcmp(lyn_obj_get_str(rc->req, "method", "GET"), "POST") != 0) {
@@ -639,7 +654,7 @@ static void handle_rpc(LynReqCtx *rc, LynHttpResponse *resp) {
             LynVal *ro = lyn_obj();
             lyn_obj_set_bool(ro, "ok", rv != NULL);
             if (rv) lyn_obj_set(ro, "result", rv);
-            else { lyn_obj_set_int(ro, "status", st); lyn_obj_set_str(ro, "error", eb[0] ? eb : "RPC failed"); if (st == 422) with_fields(rc, ro); }
+            else { lyn_obj_set_int(ro, "status", st); set_error(rc, ro, eb[0] ? eb : "RPC failed"); if (st == 422) with_fields(rc, ro); }
             lyn_arr_push(results, ro);
         }
         lyn_obj_set_bool(out, "ok", true);
@@ -649,7 +664,7 @@ static void handle_rpc(LynReqCtx *rc, LynHttpResponse *resp) {
         LynVal *rv = rpc_one(rc, lyn_obj_get_str(payload, "fn", ""), lyn_obj_get(payload, "args"), &status, eb, sizeof(eb));
         lyn_obj_set_bool(out, "ok", rv != NULL);
         if (rv) { lyn_obj_set(out, "result", rv); status = 200; }
-        else { lyn_obj_set_str(out, "error", eb[0] ? eb : "RPC failed"); if (status < 400) status = 400; if (status == 422) with_fields(rc, out); }
+        else { set_error(rc, out, eb[0] ? eb : "RPC failed"); if (status < 400) status = 400; if (status == 422) with_fields(rc, out); }
         if (status == 429 && rc->retry_after > 0) {
             char ra[16]; snprintf(ra, sizeof(ra), "%d", rc->retry_after);
             lyn_obj_set_str(resp->headers, "Retry-After", ra);
@@ -775,6 +790,19 @@ static void plain_page(LynHttpResponse *resp, int status, const char *title) {
     lyn_http_resp_set_body(resp, status, "text/html; charset=utf-8", html, (size_t)n);
 }
 
+/* An error of the development server for everybody but the developer. (A page that is open shows the title and the text over
+ * itself, with these line breaks: runtime/dist/hmr.js) */
+static const char ERROR_FOR_OTHERS[] = "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\" /><title>Lyn error</title></head>\n"
+    "<body>\n<h1>Something went wrong</h1>\n<p>The details are in the terminal of the development server, and in a browser on the developer's own computer.</p>\n</body>\n</html>\n";
+
+/* Is it code that asks, and not a browser that opens a page? */
+static bool wants_json(const LynVal *req) {
+    const LynVal *hdrs = lyn_obj_get(req, "headers");
+    const char *accept = lyn_http_header(hdrs, "Accept"), *type = lyn_http_header(hdrs, "Content-Type");
+    return lyn_http_header(hdrs, "X-Lyn-Rpc") || lyn_http_header(hdrs, "X-Lyn-Admin") || (accept && strstr(accept, "json") && !strstr(accept, "text/html")) ||
+           (type && lyn_strncasecmp(type, "application/json", 16) == 0) || strncmp(lyn_obj_get_str(req, "path", ""), "/api/", 5) == 0;
+}
+
 static void page_result(LynReqCtx *rc, LynHttpResponse *resp, char *doc) {
     lyn_http_resp_set_body(resp, rc->page.status, "text/html; charset=utf-8", doc, strlen(doc));
     free(doc);
@@ -843,7 +871,7 @@ static void handle_endpoint(LynReqCtx *rc, LynHttpResponse *resp, const LynVal *
     if (!rv) {
         LynVal *e = lyn_obj();
         lyn_obj_set_bool(e, "ok", false);
-        lyn_obj_set_str(e, "error", err[0] ? err : "The endpoint failed");
+        set_error(rc, e, err[0] ? err : "The endpoint failed");
         if (status == 422) with_fields(rc, e);
         lyn_http_resp_set_json(resp, status >= 400 ? status : 500, e);
         lyn_free(e);
@@ -995,6 +1023,7 @@ static void hide_secrets(LynVal *v, LynVal *found) {
     for (size_t i = 0; i < v->u.o.len; i++) {
         LynKV *kv = &v->u.o.entries[i];
         if (lyn_db_is_secret_column(kv->key)) { remember(kv->val, found); lyn_free(kv->val); kv->val = lyn_str(HIDDEN); }
+        else if (kv->val && kv->val->type == LYN_STR && lyn_holds_secret(kv->val->u.s.ptr)) { remember(kv->val, found); lyn_free(kv->val); kv->val = lyn_str(HIDDEN); } /* next=/reset?token=... */
         else hide_secrets(kv->val, found);
     }
 }
@@ -1013,6 +1042,7 @@ static size_t is_hash_or_token(const char *s) {
 /* Text without the secrets of this request, as they are and as a URL, JSON and HTML write them; without password
  * hashes and signed tokens; and without what a field of a page holds whose name says it is secret */
 static char *without_secrets(const char *text, size_t len, const LynVal *found) {
+    if (lyn_arr_len(found) > 300) return lyn_strdup(HIDDEN); /* to look for thousands of them everywhere takes seconds, and everybody waits */
     LynVal *forms = lyn_arr();
     for (size_t i = 0; i < lyn_arr_len(found); i++) {
         const LynVal *f = lyn_arr_get(found, i);
@@ -1023,12 +1053,14 @@ static char *without_secrets(const char *text, size_t len, const LynVal *found) 
         if (strlen(js) > 2) lyn_arr_push(forms, lyn_strn(js + 1, strlen(js) - 2));
         free(html); free(url); free(js);
     }
+    bool starts[256] = {false};
+    for (size_t k = 0; k < lyn_arr_len(forms); k++) if (lyn_arr_get(forms, k)->u.s.len) starts[(unsigned char)*lyn_arr_get(forms, k)->u.s.ptr] = true;
     LynBuf b;
     lynbuf_init(&b);
     bool field = false; /* in a tag after name="password" */
     for (size_t i = 0; i < len;) {
         size_t n = 0;
-        for (size_t k = 0; k < lyn_arr_len(forms); k++) {
+        for (size_t k = 0; starts[(unsigned char)text[i]] && k < lyn_arr_len(forms); k++) {
             const LynVal *f = lyn_arr_get(forms, k);
             if (f->u.s.len > n && f->u.s.len <= len - i && memcmp(text + i, f->u.s.ptr, f->u.s.len) == 0) n = f->u.s.len;
         }
@@ -1103,23 +1135,6 @@ static bool profiled(const LynApp *app, const char *path) {
            strcmp(path, "/_lyn/hmr") != 0 && strcmp(path, "/_lyn/health") != 0 && strncmp(path, "/_lyn/assets/", 13) != 0;
 }
 
-/* What Studio shows of a request: made while its context is still there. The status, the time and the answer come later.
- * q_start: how many statements had run before it. Under lyn_rt_lock, like everything that queries. */
-/* Does the statement name a column or table whose values stay out of the profiler? */
-static bool sql_is_secret(const char *sql) {
-    for (const char *p = sql; *p;) {
-        size_t n = 0;
-        while (isalnum((unsigned char)p[n]) || p[n] == '_') n++;
-        if (n) {
-            char word[96];
-            snprintf(word, sizeof(word), "%.*s", (int)(n < 95 ? n : 95), p);
-            if (lyn_db_is_secret_column(word) || lyn_strcasecmp(word, "lyn_sessions") == 0) return true;
-        }
-        p += n ? n : 1;
-    }
-    return false;
-}
-
 /* A path as it was asked for, without what its route calls a secret: /reset/{token} */
 static void append_path(const LynApp *app, LynBuf *b, const char *path, size_t len, LynVal *found) {
     const LynVal *const LISTS[] = {app->endpoints, app->routes};
@@ -1170,9 +1185,10 @@ static LynVal *shown_url(const LynApp *app, const char *url, LynVal *found) {
         lynbuf_putc(&b, *p++);
         size_t n = strcspn(p, "&?#"), k = strcspn(p, "=&?#");
         char *name = lyn_path_decode(p, k);
-        if (k < n && lyn_db_is_secret_column(name)) { lynbuf_append(&b, p, k); lynbuf_puts(&b, "=" HIDDEN); }
+        char *value = k < n ? lyn_strndup(p + k + 1, n - k - 1) : lyn_strdup("");
+        if (k < n && (lyn_db_is_secret_column(name) || lyn_holds_secret(value))) { lynbuf_append(&b, p, k); lynbuf_puts(&b, "=" HIDDEN); }
         else lynbuf_append(&b, p, n);
-        free(name);
+        free(name); free(value);
         p += n;
     }
     LynVal *v = lyn_strn(b.data ? b.data : "", b.len);
@@ -1182,7 +1198,7 @@ static LynVal *shown_url(const LynApp *app, const char *url, LynVal *found) {
 
 static LynVal *shown_header(const LynApp *app, const char *name, const LynVal *value, LynVal *found) {
     static const char *const WHO[] = {"cookie", "set-cookie", "authorization", "proxy-authorization", NULL};
-    static const char *const WHERE[] = {"referer", "location", "x-original-url", "x-rewrite-url", NULL};
+    static const char *const WHERE[] = {"referer", "location", "x-original-url", "x-rewrite-url", "x-forwarded-uri", NULL};
     char low[128];
     size_t n = 0;
     for (; name[n] && n + 1 < sizeof(low); n++) low[n] = name[n] == '-' ? '_' : name[n]; /* X-Api-Key, as api_key */
@@ -1190,7 +1206,11 @@ static LynVal *shown_header(const LynApp *app, const char *name, const LynVal *v
     if (lyn_db_is_secret_column(low)) return lyn_str(HIDDEN);
     for (int i = 0; WHO[i]; i++) if (lyn_strcasecmp(name, WHO[i]) == 0) return lyn_str(HIDDEN);
     for (int i = 0; WHERE[i]; i++) if (lyn_strcasecmp(name, WHERE[i]) == 0) return shown_url(app, lyn_as_str(value, ""), found);
-    return lyn_clone(value);
+    if (!value || value->type != LYN_STR) return lyn_clone(value);
+    char *shown = lyn_mask_url(value->u.s.ptr);
+    LynVal *v = lyn_str(shown);
+    free(shown);
+    return v;
 }
 
 /* What stands in Authorization and Cookie: "Bearer x", "a=x; b=y" */
@@ -1203,6 +1223,8 @@ static void remember_header(const char *value, LynVal *found) {
     }
 }
 
+/* What Studio shows of a request: made while its context is still there. The status, the time and the answer come later.
+ * q_start: how many statements had run before it. Under lyn_rt_lock, like everything that queries. */
 static LynVal *profile_entry(LynApp *app, LynReqCtx *rc, size_t q_start) {
     static unsigned seq;
     LynVal *found = lyn_arr();
@@ -1278,29 +1300,24 @@ static LynVal *profile_entry(LynApp *app, LynReqCtx *rc, size_t q_start) {
 
     LynVal *queries = lyn_arr();
     double sql_ms = 0;
-    size_t made = app->db && app->db->log_queries ? app->db->query_count - q_start : 0;
-    if (made) {
-        const LynVal *log = app->db->query_log;
-        size_t len = lyn_arr_len(log), from = made < len ? len - made : 0;
-        for (size_t i = from; i < len; i++) {
-            sql_ms += lyn_obj_get_double(lyn_arr_get(log, i), "ms", 0.0);
-            if (i >= from + 50) continue; /* the first 50 are shown, and all are counted */
-            const LynVal *q = lyn_arr_get(log, i);
-            LynVal *o = lyn_obj(), *b = lyn_clone(lyn_obj_get(q, "bindings"));
-            const char *sql = lyn_obj_get_str(q, "sql", "");
-            /* which value goes where isn't known: a statement about a secret shows none */
-            if (lyn_obj_get_bool(q, "cut", false) || sql_is_secret(sql) || lyn_db_fills_a_secret(app->db, sql)) for (size_t k = 0; k < lyn_arr_len(b); k++) { lyn_free(b->u.a.items[k]); b->u.a.items[k] = lyn_str(HIDDEN); }
-            double ms = lyn_obj_get_double(q, "ms", 0.0);
-            lyn_obj_set_str(o, "connection", "default");
-            lyn_obj_set_str(o, "sql", sql);
-            lyn_obj_set_bool(o, "cut", lyn_obj_get_bool(q, "cut", false)); /* until profile_done */
-            lyn_obj_set(o, "bindings", b);
-            lyn_obj_set_int(o, "rows", lyn_obj_get_int(q, "rows", 0));
-            lyn_obj_set_double(o, "durationMs", round2(ms));
-            lyn_obj_set_double(o, "time", lyn_obj_get_double(q, "time", 0.0));
-            lyn_arr_push(queries, o);
-        }
+    size_t made = 0;
+    LynVal *log = lyn_db_log_since(app->db, q_start, 50, &made, &sql_ms); /* the first 50 are shown, and all are counted */
+    for (size_t i = 0; i < lyn_arr_len(log); i++) {
+        const LynVal *q = lyn_arr_get(log, i);
+        LynVal *o = lyn_obj(), *b = lyn_clone(lyn_obj_get(q, "bindings"));
+        const char *sql = lyn_obj_get_str(q, "sql", "");
+        /* which value goes where isn't known: a statement about a secret shows none */
+        if (lyn_obj_get_bool(q, "cut", false) || lyn_db_names_a_secret(sql) || lyn_db_fills_a_secret(app->db, sql) || lyn_db_reads_a_secret(app->db, sql)) for (size_t k = 0; k < lyn_arr_len(b); k++) { lyn_free(b->u.a.items[k]); b->u.a.items[k] = lyn_str(HIDDEN); }
+        lyn_obj_set_str(o, "connection", "default");
+        lyn_obj_set_str(o, "sql", sql);
+        lyn_obj_set_bool(o, "cut", lyn_obj_get_bool(q, "cut", false)); /* until profile_done */
+        lyn_obj_set(o, "bindings", b);
+        lyn_obj_set_int(o, "rows", lyn_obj_get_int(q, "rows", 0));
+        lyn_obj_set_double(o, "durationMs", round2(lyn_obj_get_double(q, "ms", 0.0)));
+        lyn_obj_set_double(o, "time", lyn_obj_get_double(q, "time", 0.0));
+        lyn_arr_push(queries, o);
     }
+    lyn_free(log);
     lyn_obj_set_int(e, "queryCount", (int64_t)made);
     lyn_obj_set_double(e, "totalSqlMs", round2(sql_ms));
     lyn_obj_set(e, "queries", queries);
@@ -1421,7 +1438,11 @@ void lyn_http_handle(LynApp *app, LynVal *req, LynHttpResponse *resp) {
     }
     /* Studio works then, too: its Diagnostics say why */
     if (app->error_page && strcmp(path, "/_lyn/studio") != 0 && strncmp(path, "/_lyn/studio/", 13) != 0) {
-        lyn_http_resp_set_body(resp, 500, "text/html; charset=utf-8", app->error_page, strlen(app->error_page));
+        bool here = lyn_http_sees_errors(app, req);
+        lyn_obj_set_str(resp->headers, "Cache-Control", "no-store");
+        if (wants_json(req)) json_error(resp, 500, here ? app->error_text : "Server error");
+        else if (here) lyn_http_resp_set_body(resp, 500, "text/html; charset=utf-8", app->error_page, strlen(app->error_page));
+        else lyn_http_resp_set_body(resp, 500, "text/html; charset=utf-8", ERROR_FOR_OTHERS, sizeof(ERROR_FOR_OTHERS) - 1);
         goto done;
     }
     if (reads && strncmp(path, "/_lyn/", 6) != 0 && strcmp(path, "/") != 0 &&
@@ -1430,7 +1451,7 @@ void lyn_http_handle(LynApp *app, LynVal *req, LynHttpResponse *resp) {
     /* The app itself: one request at a time */
     lyn_rt_lock();
     {
-        size_t q_start = app->db ? app->db->query_count : 0;
+        size_t q_start = lyn_db_logged(app->db);
         LynReqCtx rc;
         lyn_req_init(&rc, app, req);
         rc.dev = reads && lyn_http_dev_allowed(app, req, NULL);

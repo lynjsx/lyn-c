@@ -3,6 +3,8 @@
 #include "lyn_core.h"
 #include "lyn_crypto.h"
 #include "lyn_http.h"
+#include "lyn_activity.h"
+#include "lyn_project.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -133,11 +135,20 @@ void        auth_logout(void)               { if (g_cur_rc) lyn_req_logout(g_cur
 bool is_dev(void) { return g_cur_rc && g_cur_rc->app && g_cur_rc->req && lyn_http_dev_allowed(g_cur_rc->app, g_cur_rc->req, NULL); }
 bool        is_allowed(const char *perm)    { return g_cur_rc ? lyn_req_can(g_cur_rc, perm) : false; }
 const char *csrf_token(void)                { return g_cur_rc ? lyn_session_csrf(&g_cur_rc->session) : ""; }
-void        lyn_throw(int status, const char *msg) {
-    if (!g_cur_rc) return;
-    g_cur_rc->err_status = status ? status : 400;
-    snprintf(g_cur_rc->err_msg, sizeof(g_cur_rc->err_msg), "%s", msg ? msg : "Error");
+void        lyn_throw_at(int status, const char *msg, const char *file, int line) {
+    LynReqCtx *rc = g_cur_rc;
+    if (!rc) return;
+    rc->err_status = status ? status : 400;
+    rc->err_file = file;
+    rc->err_line = file ? line : 0;
+    /* A fault of the server may quote an address with a password in it: nobody reads that. Hidden before it is cut to length */
+    char *said = rc->err_status >= 500 && rc->app && msg ? lyn_mask_message(&rc->app->env, msg) : NULL;
+    snprintf(rc->err_msg, sizeof(rc->err_msg), "%s", said ? said : msg ? msg : "Error");
+    if (said && file && rc->app->paths) fprintf(stderr, "[lyn] %s:%d: %s\n", lyn_paths_rel(rc->app->paths, file), line, said);
+    free(said);
 }
+#undef lyn_throw
+void        lyn_throw(int status, const char *msg) { lyn_throw_at(status, msg, NULL, 0); } /* (apps compiled before) */
 
 /* checked: what lyn_validate gave, or {field: "message"} or {field: ["message"]} */
 void        lyn_throw_invalid(const LynVal *checked) {

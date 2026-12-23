@@ -452,4 +452,49 @@ try {
   for (const [fn, status] of [['down', 503], ['refuses', 409], ['broken', 500]]) { const r = await invoke(id(fn), {}); same([r.status, r.json.ok, r.json.error], [status, false, MASKED], `what "${fn}" says, without secrets`); }
   same((await invoke('app:S3cr/et@1@host', {})).json.error, "Unknown admin action '••••••••@host'", 'a refusal too');
 } finally { await s.stop(); }
+/* What lyn_throw says is for whoever asked, on a live site too, and never with a password in it */
+s = await serve(dir, PORT, at({ ...LIVE, LYN_ADMIN_TOKEN: 't'.repeat(40), LYN_ADMIN_HOSTS: '' }));
+try {
+  const token = { 'X-Lyn-Admin-Token': 't'.repeat(40) }, says = async id => { const r = await post('invoke', { id, args: {} }, '', token); return [r.status, r.json?.error]; };
+  const items = (await ask(s, '/_lyn/admin/api/schema', { headers: { ...token, 'X-Lyn-Admin': '1' } })).json.items, id = t => items.find(i => (i.fn || '').endsWith(t))?.id;
+  same([await says(id('broken')), await says(id('refuses'))], [[500, MASKED], [409, MASKED]], 'what an item says on a live site');
+} finally { await s.stop(); }
+/* ---------------- accounts that can't be read: nobody comes in, the developer neither ---------------- */
+dir = app('admin-unreadable', { 'app/boot.c': `#include "lyn.h"\nvoid lyn_app_bootstrap(LynApp *app) { (void)app; db_exec("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, role TEXT, password_hash TEXT)", NULL); if (!lyn_obj_get_int(db_query_one("SELECT COUNT(*) AS n FROM users", NULL), "n", 1)) db_exec("INSERT INTO users VALUES (1,'Ada','ada@example.com','admin',?)", lyn_arr1(lyn_str(auth_hash("the right one")))); }\n`,
+  'ui/pages/index.lync': page('Index', '    return <p>x</p>;', '#include "lyn.h"') });
+const file = path.join(dir, 'database/app.sqlite'), REASON = /The database can't be read/, login = { email: 'ada@example.com', password: 'the right one' };
+const closed = async (what, cookie = '') => {
+  for (const [name, r] of Object.entries({ schema: await get('schema', cookie), docs: await get('docs', cookie), rbac: await get('rbac', cookie), invoke: await post('invoke', { id: 'x' }, cookie), login: await post('login', login), 'dev-login': await post('dev-login', { id: '1' }) }))
+    same([r.status, r.json?.ok, REASON.test(r.json?.error), /not a database|malformed|disk image|sqlite/i.test(r.text)], [503, false, true, false], `${what}: ${name} is closed, and says why without the driver's message`);
+  const p = await ask(s, '/_lyn/admin', { headers: { Cookie: cookie } });
+  same([p.status, p.text.includes('The database can&#39;t be read') || REASON.test(p.text), /not a database|malformed/.test(p.text)], [403, true, false], `${what}: the page too`);
+  same((await ask(s, '/_lyn/admin/login')).status, 200, `${what}: the sign-in page itself`);
+};
+s = await serve(dir, PORT, at({ LYN_JOBS: 'off' }));
+let was;
+try {
+  same([(await get('schema')).status, (await post('login', login)).status], [401, 200], 'with a healthy database the console asks who is there');
+  was = (await post('login', login)).cookie;
+  same((await get('schema', was)).status, 200, 'and the administrator is in');
+  // the table is there, and its rows can't be read: its root page is overwritten
+  const root = Number((await run(['-batch', file, '.timeout 5000', "SELECT rootpage FROM sqlite_master WHERE name = 'users'; PRAGMA wal_checkpoint(TRUNCATE);"], { bin: 'sqlite3' })).out.split('\n')[0]);
+  const whole = fs.readFileSync(file), size = whole.readUInt16BE(16) === 1 ? 65536 : whole.readUInt16BE(16), broken = Buffer.from(whole);
+  broken.fill(0xff, (root - 1) * size, root * size);
+  await s.stop();
+  fs.writeFileSync(file, broken);
+  s = await serve(dir, PORT, at({ LYN_JOBS: 'off' }));
+  await closed('rows that can\'t be read', was);
+  await s.stop();
+  fs.writeFileSync(file, whole);
+  s = await serve(dir, PORT, at({ LYN_JOBS: 'off' }));
+  same((await get('schema')).status, 401, 'well again');
+  await run(['-batch', file, '.timeout 5000', '.dbconfig defensive off', "PRAGMA writable_schema = ON; INSERT INTO sqlite_master (type, name, tbl_name, rootpage, sql) VALUES ('table', 'half', 'half', 0, 'CREATE TABLE half (');", 'PRAGMA schema_version = 4242;'], { bin: 'sqlite3' });
+  await closed('a schema that can\'t be read');
+} finally { await s.stop(); }
+s = await serve(dir, PORT, at({ LYN_JOBS: 'off', LYN_ADMIN_PASSWORD: 'long-enough-password' }));
+try {
+  same((await get('schema')).status, 401, 'LYN_ADMIN_PASSWORD needs no accounts: the console asks for it');
+  const own = (await post('login', { email: 'admin', password: 'long-enough-password' })).cookie, r = await get('schema', own);
+  same([r.status, r.json?.rbacSummary], [200, { permissions: 0, roles: 0, groups: 0 }], 'and opens, with nothing to say about roles');
+} finally { await s.stop(); }
 done('Admin Console');

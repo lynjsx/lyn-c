@@ -98,7 +98,10 @@ const single = async (what, text, want) => {
 const fn = above => `${above}LynVal *load_it(void) { return lyn_int(1); }\n`;
 await single('@Server on a function is an error that says what to write', fn('// @Server\n'), /one\.lync:2: .*@Server.*@Public/);
 await single('@Public on a function counts', fn('// @Public\n'), null);
-await single('an unknown @Scheduled time is an error', '// @Scheduled("61 * * * *")\nvoid tidy(void) { }\n', /one\.lync:2: @Scheduled/);
+{
+  const c = await run(['check', app('annotations-one', { 'ui/pages/index.lync': page('Index'), 'ui/one.lync': `${H}// @Scheduled("61 * * * *")\nvoid tidy(void) { }\n` })]);
+  same([c.code, /ui\/one\.lync:2: @Scheduled\("61 \* \* \* \*"\) isn't a time: .*tidy doesn't run/.test(c.out)], [0, true], 'an unknown @Scheduled time is said, and stops nothing', c.out);
+}
 await single('a component annotation on a function is an error', fn('// @Route("/x")\n'), /one\.lync:2: @Route/);
 await single('a guard above a static function is an error: nothing would ask for it', '// @Auth\nstatic int twice(int n) { return n * 2; }\n// @Public\nLynVal *f(void) { return lyn_int(twice(1)); }\n', /one\.lync:3: .*static/);
 await single('a guard above a prototype is an error', '// @Auth\nLynVal *later(void);\nLynVal *later(void) { return lyn_int(1); }\n', /one\.lync:2: /);

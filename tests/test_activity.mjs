@@ -478,13 +478,15 @@ try {
 // ---------------------------------------------------------------------------------------------------------------------
 // The scheduler itself: once a minute, and Run now doesn't take its turn
 // ---------------------------------------------------------------------------------------------------------------------
-dir = app('activity-minute', { ...FILES, '.env': `APP_KEY=0123456789abcdef0123456789abcdef\nAPI_TOKEN=${TOKEN}\n` });
+dir = app('activity-minute', { ...FILES, 'ui/unreadable.lync': '#include "lyn.h"\n// @Scheduled("61 * * * *")\nvoid unreadable(void) {}\n', '.env': `APP_KEY=0123456789abcdef0123456789abcdef\nAPI_TOKEN=${TOKEN}\n` });
 s = await serve(dir, PORT);
 try {
   const minute = async () => (await get('schedules')).json.tasks.find(t => t.name === 'app.tasks.minute');
   const first = await until('the scheduler runs the task', async () => { const t = await minute(); return t.lastRun && !t.running && t; });
   same([first.lastRun.status, first.running], ['ran', false], 'a run of the scheduler is in the list');
   same((await post('schedules/run', { id: first.id })).json.status, 'ran', 'Run now in the minute it ran in');
+  const wrong = (await get('schedules')).json.tasks.find(t => t.name.endsWith('unreadable'));
+  same([wrong.problem, wrong.nextRun ?? null, /ui\/unreadable\.lync:2: @Scheduled\("61 \* \* \* \*"\) isn't a time/.test(s.log)], ['"61 * * * *" isn\'t a time: minute hour day month weekday', null, true], 'a task whose time can\'t be read shows it in Studio and in the terminal; the app runs, and the other tasks', s.log);
   check(Number(await sql(dir, "SELECT COUNT(*) FROM effects WHERE what = 'minute'")) >= 2, 'both had their effect');
   check((await minute()).lastRun.startedAt >= first.lastRun.startedAt, 'the last one is shown');
   await call('/api/mail', { to: 'ann@example.com', subject: 'Logged', text: 'x' });
@@ -505,7 +507,7 @@ try {
   const why = 'malformed database schema (half) - incomplete input';
   for (const a of ['db/rows?table=users', 'migrations', 'queue', 'impersonation']) { const r = await get(a); same([r.status, r.json.error], [500, why], `nor for ${a}`); }
   for (const [a, body] of [['queue/work', {}], ['queue/retry', { all: true }], ['queue/forget', { id: 1 }], ['impersonation/start', { id: 1 }], ['migrations/run', {}]]) { const r = await post(a, body); same([r.status, r.json.error], [500, why], `nor for ${a}`); }
-  for (const a of ['rbac', 'rbac/inspect?userId=1']) { const r = await ask(s, `/_lyn/admin/api/${a}`, { headers: { 'X-Lyn-Admin': '1' } }); same([r.status, r.json.error], [500, `The database can't be read: ${why}`], `nor for ${a} of the console`); }
+  for (const a of ['rbac', 'rbac/inspect?userId=1']) { const r = await ask(s, `/_lyn/admin/api/${a}`, { headers: { 'X-Lyn-Admin': '1' } }); same([r.status, /The database can't be read/.test(r.json.error), r.json.error.includes('malformed')], [503, true, false], `nor for ${a} of the console`); }
   await run(['-batch', path.join(dir, 'database/app.sqlite'), '.timeout 5000', '.dbconfig defensive off', "PRAGMA writable_schema = ON; DELETE FROM sqlite_master WHERE name = 'half'; PRAGMA schema_version = 4243;"], { bin: 'sqlite3' });
   same([(await get('overview')).json.dbConnected, (await get('queue')).status, (await ask(s, '/_lyn/admin/api/rbac', { headers: { 'X-Lyn-Admin': '1' } })).status], [true, 200, 200], 'when it is well again, so is all of that, without a restart');
 } finally { await s.stop(); }
