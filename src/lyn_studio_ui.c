@@ -404,7 +404,7 @@ static void api_install(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
  * functions. Without the table, a migration that makes it.
  * ========================================================================= */
 
-typedef struct { char name[64]; char type[16]; } CrudField;
+typedef struct { char name[64]; char type[16]; bool nullable; } CrudField; /* nullable: left empty it is NULL */
 
 static bool ident(const char *s) {
     if (!s || !(isalpha((unsigned char)*s) || *s == '_') || strlen(s) > 60) return false;
@@ -445,6 +445,7 @@ static int parse_fields(const char *spec, CrudField *out, int max, char *err, si
             else if (n >= max) snprintf(err, cap, "At most %d fields", max);
             else {
                 snprintf(out[n].name, sizeof(out[n].name), "%s", name);
+                out[n].nullable = false;
                 const char *ty = strcmp(type, "int") == 0 || strcmp(type, "integer") == 0 ? "int"
                                : strcmp(type, "float") == 0 || strcmp(type, "real") == 0 || strcmp(type, "decimal") == 0 ? "float"
                                : strcmp(type, "bool") == 0 || strcmp(type, "boolean") == 0 ? "bool" : "string";
@@ -530,7 +531,7 @@ static char *sql_in_c(const char *name) {
 typedef struct {
     char column[64]; /* in SQL */
     char as[16];     /* what the page calls it: id, or row_id when the table has another column of that name */
-    bool text;
+    bool text;       /* else a whole number, which a page gets as text too: a browser rounds one past 2^53, and Delete would take another row */
 } CrudKey;
 
 #define P(...) lynbuf_appendf(&b, __VA_ARGS__)
@@ -544,15 +545,17 @@ static void crud_cells(LynBuf *out, const CrudKey *key, const CrudField *f, int 
  * var: what the page calls a field (the field's own name, or f_<name> when that means something else there) */
 static char *crud_source(const char *comp, const char *fn, const char *name, const char *slug, const CrudKey *key, const CrudField *f, int nf, bool virt, bool auth, const char *left_out) {
     const char *guard = auth ? "// @Auth\n" : "// @Public\n";
-    char title[96], var[32][72], *table = sql_in_c(name), *idcol = sql_in_c(key->column), order[160];
+    char title[96], var[32][72], *table = sql_in_c(name), *idcol = sql_in_c(key->column), order[400];
     label_of(slug, title, sizeof(title));
     snprintf(order, sizeof(order), key->text ? "%s" : "%s DESC", idcol);
+    char *of_table = NULL; /* t.id is the number; id alone would be the text that the page gets */
+    { LynBuf o; lynbuf_init(&o); lynbuf_puts(&o, ""); if (!key->text) lynbuf_appendf(&o, "%s.", table); of_table = lynbuf_steal(&o); }
     for (int i = 0; i < nf; i++) snprintf(var[i], sizeof(var[i]), "%s%s", field_name(f[i].name) ? "" : "f_", f[i].name);
     LynBuf b, cells, cols;
     lynbuf_init(&b); lynbuf_init(&cells); lynbuf_init(&cols);
     crud_cells(&cells, key, f, nf);
-    lynbuf_puts(&cols, idcol);
-    if (strcmp(idcol, key->as) != 0) lynbuf_appendf(&cols, " AS %s", key->as);
+    lynbuf_appendf(&cols, key->text ? "%s" : "CAST(%s AS TEXT)", idcol);
+    if (!key->text || strcmp(idcol, key->as) != 0) lynbuf_appendf(&cols, " AS %s", key->as);
     for (int i = 0; i < nf; i++) { char *c = sql_in_c(f[i].name); lynbuf_appendf(&cols, ", %s", c); free(c); }
 
     P("// @Namespace(\"app.pages\")\n#include \"lyn.h\"\n\n"
@@ -562,8 +565,8 @@ static char *crud_source(const char *comp, const char *fn, const char *name, con
         P("static LynVal *%s_data(void) {\n"
           "    LynVal *out = lyn_obj();\n"
           "    lyn_obj_set_int(out, \"total\", lyn_obj_get_int(db_query_one(\"SELECT COUNT(*) AS n FROM %s\", NULL), \"n\", 0));\n"
-          "    lyn_obj_set(out, \"rows\", db_query(\"SELECT %s FROM %s ORDER BY %s LIMIT 5000\", NULL));\n"
-          "    return out;\n}\n\n", fn, table, cols.data, table, order);
+          "    lyn_obj_set(out, \"rows\", db_query(\"SELECT %s FROM %s ORDER BY %s%s LIMIT 5000\", NULL));\n"
+          "    return out;\n}\n\n", fn, table, cols.data, table, of_table, order);
     } else {
         P("static LynVal *%s_data(int64_t page) {\n"
           "    LynVal *out = lyn_obj();\n"
@@ -574,8 +577,8 @@ static char *crud_source(const char *comp, const char *fn, const char *name, con
           "    lyn_obj_set_int(out, \"total\", total);\n"
           "    lyn_obj_set_int(out, \"page\", page);\n"
           "    lyn_obj_set_int(out, \"last\", last);\n"
-          "    lyn_obj_set(out, \"rows\", db_query(\"SELECT %s FROM %s ORDER BY %s LIMIT 25 OFFSET ?\", lyn_arr1(lyn_int((page - 1) * 25))));\n"
-          "    return out;\n}\n\n", fn, table, cols.data, table, order);
+          "    lyn_obj_set(out, \"rows\", db_query(\"SELECT %s FROM %s ORDER BY %s%s LIMIT 25 OFFSET ?\", lyn_arr1(lyn_int((page - 1) * 25))));\n"
+          "    return out;\n}\n\n", fn, table, cols.data, table, of_table, order);
     }
     P("%sLynNode %s(void) {\n    Page_title(\"%s\");\n", auth ? "// @Auth\n" : "", comp, title);
     P(virt ? "    LynVal *list = state(%s_data());\n    LynVal *top = state(0);\n" : "    LynVal *list = state(%s_data(atoll(req_query(\"page\"))));\n", fn);
@@ -584,7 +587,8 @@ static char *crud_source(const char *comp, const char *fn, const char *name, con
       "            <form class=\"crud-form\" onSubmit={async (e) => {\n                e.preventDefault();\n                try {\n                    list = await %s_create(", title, fn);
     for (int i = 0; i < nf; i++) {
         bool num = strcmp(f[i].type, "int") == 0 || strcmp(f[i].type, "float") == 0;
-        P(num ? "%sNumber(%s)" : "%s%s", i ? ", " : "", var[i]);
+        if (num && f[i].nullable) P("%s%s === \"\" ? null : Number(%s)", i ? ", " : "", var[i], var[i]);
+        else P(num ? "%sNumber(%s)" : "%s%s", i ? ", " : "", var[i]);
     }
     P(");\n                   ");
     for (int i = 0; i < nf; i++) P(" %s = %s;", var[i], strcmp(f[i].type, "bool") == 0 ? "false" : "\"\"");
@@ -627,12 +631,23 @@ static char *crud_source(const char *comp, const char *fn, const char *name, con
     /* create */
     P("%s// @RateLimit(60, 60)\nLynVal *%s_create(", guard, fn);
     for (int i = 0; i < nf; i++)
-        P("%s%s%s", i ? ", " : "", strcmp(f[i].type, "int") == 0 ? "int64_t " : strcmp(f[i].type, "float") == 0 ? "double " : strcmp(f[i].type, "bool") == 0 ? "bool " : "const char *", var[i]);
+        P("%s%s%s", i ? ", " : "", f[i].nullable && (strcmp(f[i].type, "int") == 0 || strcmp(f[i].type, "float") == 0) ? "const LynVal *" : strcmp(f[i].type, "int") == 0 ? "int64_t " : strcmp(f[i].type, "float") == 0 ? "double " : strcmp(f[i].type, "bool") == 0 ? "bool " : "const char *", var[i]);
     P(") {\n");
     if (strcmp(f[0].type, "string") == 0) { char label[96]; label_of(f[0].name, label, sizeof(label)); P("    if (!*%s) { lyn_throw(422, \"%s is required\"); return NULL; }\n", var[0], label); }
+    for (int i = 0; i < nf; i++) {
+        bool whole = strcmp(f[i].type, "int") == 0;
+        char label[96];
+        if (!f[i].nullable || (!whole && strcmp(f[i].type, "float") != 0)) continue;
+        label_of(f[i].name, label, sizeof(label));
+        P("    if (%s && %s->type != LYN_NULL && %s->type != LYN_INT", var[i], var[i], var[i]);
+        if (!whole) P(" && %s->type != LYN_DOUBLE", var[i]);
+        P(") { lyn_throw(422, \"%s has to be a %snumber\"); return NULL; }\n", label, whole ? "whole " : "");
+    }
     P("    LynVal *values = lyn_arr();\n");
     for (int i = 0; i < nf; i++)
-        P("    lyn_arr_push(values, %s(%s));\n", strcmp(f[i].type, "int") == 0 ? "lyn_int" : strcmp(f[i].type, "float") == 0 ? "lyn_double" : strcmp(f[i].type, "bool") == 0 ? "lyn_int" : "lyn_str", var[i]);
+        if (f[i].nullable && (strcmp(f[i].type, "int") == 0 || strcmp(f[i].type, "float") == 0)) P("    lyn_arr_push(values, %s ? lyn_clone(%s) : lyn_null());\n", var[i], var[i]);
+        else if (f[i].nullable && strcmp(f[i].type, "string") == 0 && i) P("    lyn_arr_push(values, *%s ? lyn_str(%s) : lyn_null());\n", var[i], var[i]);
+        else P("    lyn_arr_push(values, %s(%s));\n", strcmp(f[i].type, "int") == 0 ? "lyn_int" : strcmp(f[i].type, "float") == 0 ? "lyn_double" : strcmp(f[i].type, "bool") == 0 ? "lyn_int" : "lyn_str", var[i]);
     P("    if (db_exec(\"INSERT INTO %s (", table);
     for (int i = 0; i < nf; i++) { char *c = sql_in_c(f[i].name); P("%s%s", i ? ", " : "", c); free(c); }
     P(") VALUES (");
@@ -640,10 +655,11 @@ static char *crud_source(const char *comp, const char *fn, const char *name, con
     P(")\", values) != 1) { lyn_throw(422, \"The row wasn't added\"); return NULL; }\n    return %s_data(%s);\n}\n\n", fn, virt ? "" : "1");
 
     /* delete */
-    P("%s// @RateLimit(60, 60)\nLynVal *%s_delete(%sid%s) {\n"
-      "    if (db_exec(\"DELETE FROM %s WHERE %s = ?\", lyn_arr1(%s(id))) < 0) { lyn_throw(409, \"The row wasn't deleted\"); return NULL; }\n    return %s_data(%s);\n}\n",
-      guard, fn, key->text ? "const char *" : "int64_t ", virt ? "" : ", int64_t page", table, idcol, key->text ? "lyn_str" : "lyn_int", fn, virt ? "" : "page");
+    P("%s// @RateLimit(60, 60)\nLynVal *%s_delete(const char *id%s) {\n"
+      "    if (db_exec(\"DELETE FROM %s WHERE %s = ?\", lyn_arr1(lyn_str(id))) < 0) { lyn_throw(409, \"The row wasn't deleted\"); return NULL; }\n    return %s_data(%s);\n}\n",
+      guard, fn, virt ? "" : ", int64_t page", table, idcol, fn, virt ? "" : "page");
     free(table);
+    free(of_table);
     free(idcol);
     lynbuf_free(&cells); lynbuf_free(&cols); lynbuf_free(&head);
     return lynbuf_steal(&b);
@@ -667,7 +683,7 @@ static bool gives_rights(const char *name) {
     return false;
 }
 
-/* The columns NOT NULL that the page leaves out because of their names, a comment line for each */
+/* The columns NOT NULL that the page leaves out, because of their names or as no form can have them, a comment line for each */
 static void columns_left_out(LynDb *db, const char *table, const CrudField *f, int nf, LynBuf *out) {
     LynVal *cols = lyn_db_table_info(db, table);
     for (size_t i = 0; i < lyn_arr_len(cols); i++) {
@@ -675,11 +691,12 @@ static void columns_left_out(LynDb *db, const char *table, const CrudField *f, i
         const char *name = lyn_obj_get_str(c, "name", "");
         bool secret = lyn_db_is_secret_column(name), here = false;
         for (int k = 0; k < nf; k++) here = here || lyn_strcasecmp(f[k].name, name) == 0;
-        if (here || !lyn_obj_get_int(c, "notnull", 0) || (!secret && !gives_rights(name))) continue;
+        bool none = !preset || preset->type == LYN_NULL, right = gives_rights(name);
+        if (here || !lyn_obj_get_int(c, "notnull", 0) || (!secret && !right && (!none || lyn_obj_get_int(c, "pk", 0)))) continue;
         lynbuf_puts(out, "// Not on this page: ");
         for (const char *p = name; *p; p++) lynbuf_putc(out, (unsigned char)*p < ' ' || *p == '\\' ? '?' : *p); /* (a name may have a line break) */
-        lynbuf_puts(out, secret ? ", a secret" : ", which says who may do what");
-        lynbuf_puts(out, !preset || preset->type == LYN_NULL ? ". It is NOT NULL: adding a row fails until the function below that adds one gives it a value.\n"
+        lynbuf_puts(out, secret ? ", a secret" : right ? ", which says who may do what" : "");
+        lynbuf_puts(out, none ? ". It is NOT NULL: adding a row fails until the function below that adds one gives it a value.\n"
                                                              : ". It is NOT NULL: a new row gets the default of the column.\n");
     }
     lyn_free(cols);
@@ -723,6 +740,7 @@ static int table_fields(LynApp *app, const char *table, CrudField *out, int max,
         if (lyn_strcasecmp(name, key->column) == 0 && !key->text) continue;
         if (!ident(name) || n >= max || (!all && (lyn_db_is_secret_column(name) || gives_rights(name) || strcmp(name, "created_at") == 0 || strcmp(name, "updated_at") == 0))) continue;
         snprintf(out[n].name, sizeof(out[n].name), "%s", name);
+        out[n].nullable = !lyn_obj_get_int(c, "notnull", 0) && !lyn_obj_get_int(c, "pk", 0);
         snprintf(out[n].type, sizeof(out[n].type), "%s", lyn_strncasecmp(t, "BOOL", 4) == 0 ? "bool" : whole ? "int"
                  : lyn_strncasecmp(t, "REAL", 4) == 0 || lyn_strncasecmp(t, "FLO", 3) == 0 || lyn_strncasecmp(t, "DOU", 3) == 0
                    || lyn_strncasecmp(t, "NUM", 3) == 0 || lyn_strncasecmp(t, "DEC", 3) == 0 ? "float" : "string");
@@ -821,7 +839,7 @@ static void crud(LynApp *app, const LynVal *b, const char *model, const char *sp
         if (ng < 0) { fail(app, resp, 422, err); return; }
         for (int i = 0; exists && i < ng; i++) {
             bool there = false;
-            for (int k = 0; k < nf; k++) if (lyn_strcasecmp(fields[k].name, given[i].name) == 0) { there = true; snprintf(given[i].name, sizeof(given[i].name), "%s", fields[k].name); }
+            for (int k = 0; k < nf; k++) if (lyn_strcasecmp(fields[k].name, given[i].name) == 0) { there = true; given[i].nullable = fields[k].nullable; snprintf(given[i].name, sizeof(given[i].name), "%s", fields[k].name); }
             if (!there) { snprintf(err, sizeof(err), "The table %.200s has no column %s to edit", table, given[i].name); fail(app, resp, 422, err); return; }
         }
         memcpy(fields, given, sizeof(fields));

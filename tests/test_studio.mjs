@@ -322,7 +322,7 @@ let list = await ask(s, '/teas');
 check(list.text.includes('Sencha') && list.text.includes('Assam'), 'with its rows');
 let r = await rpc(s, 'app.pages.teas_create', ['mug', 'Mug', 12.5, 3]);
 check(r.status === 200 && JSON.stringify(r.json).includes('Mug'), 'it adds one', r.text);
-r = await rpc(s, 'app.pages.teas_delete', [1, 1]);
+r = await rpc(s, 'app.pages.teas_delete', ['1', 1]);
 check(r.status === 200 && !JSON.stringify(r.json).includes('Assam'), 'and deletes one', r.text);
 same((await post('ui/crud', { model: 'teas' })).status, 409, 'not twice');
 const made = (await post('ui/crud', { model: 'OrderItem', fields: 'title:string, count:int, class:string, paid:bool, requires:string', virtual: true, auth: true })).json;
@@ -416,9 +416,9 @@ try {
   same(HIDDEN.filter(h => shown.text?.includes(h)), [], 'its page has none of the secrets', shown.text);
   same([/password/, /remember_token/, /is_admin/, /\brole\b(?!=")/].filter(h => code().split('\n').some(l => !l.startsWith('//') && h.test(l))).map(String), [], 'nor asks for them, or for who may do what');
   same(comment(), ['// Not on this page: role, which says who may do what. It is NOT NULL: a new row gets the default of the column.', '// Not on this page: password_hash, a secret. It is NOT NULL: adding a row fails until the function below that adds one gives it a value.'], 'it says which ones a row must have');
-  const gone = await rpc(keep, 'app.pages.users_delete', [99, 1]), added = await rpc(keep, 'app.pages.users_create', ['Bo', 'bo@example.com']);
+  const gone = await rpc(keep, 'app.pages.users_delete', ['99', 1]), added = await rpc(keep, 'app.pages.users_create', ['Bo', 'bo@example.com']);
   same([gone.status, gone.text.includes('ada@example.com'), HIDDEN.filter(h => gone.text.includes(h)), added.status], [200, true, [], 422], 'what its functions give back neither');
-  const refused = await rpc(keep, 'app.pages.users_delete', [1, 1]);
+  const refused = await rpc(keep, 'app.pages.users_delete', ['1', 1]);
   same([refused.status, refused.json.error, (await ask(keep, '/users')).text.includes('ada@example.com')], [409, "The row wasn't deleted", true], 'a row that others need stays, and the page says so');
   same((await make({ model: 'users', fields: 'name:string, role:string, password_hash:string', force: true })).status, 200, 'who names the columns gets them');
   const named = await appears('<th>Role</th>');
@@ -428,4 +428,27 @@ try {
   const keys = await make({ model: 'keys' });
   same([keys.status, /no key of one column that a page may show/.test(keys.json.error)], [422, true], 'no page whose rows are found by a secret');
 } finally { await keep.stop(); }
+
+/* ---------------- a page for a table that others made: long numbers as ids, fields left empty, and what a row must have ---------------- */
+const others = app('studio-others', { 'app/boot.c': `#include "lyn.h"
+void lyn_app_bootstrap(LynApp *app) {
+    (void)app;
+    db_exec("CREATE TABLE IF NOT EXISTS parcels (id INTEGER PRIMARY KEY, label TEXT, code TEXT UNIQUE, parent INTEGER REFERENCES parcels (id), weight REAL, pieces INTEGER NOT NULL)", NULL);
+    db_exec("CREATE TABLE IF NOT EXISTS visits (id INTEGER PRIMARY KEY, who TEXT NOT NULL, created_at TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'new')", NULL);
+    db_exec("INSERT OR IGNORE INTO parcels VALUES (9007199254740992, 'even', NULL, NULL, NULL, 1), (9007199254740993, 'odd', NULL, NULL, NULL, 1), (12, 'twelve', NULL, NULL, NULL, 1)", NULL);
+}\n`, 'ui/pages/index.lync': '#include "lyn.h"\nLynNode Index(void) { return <p>x</p>; }\n' });
+const post_office = await serve(others, PORT);
+try {
+  for (const model of ['parcels', 'visits']) same((await ask(post_office, API + 'ui/crud', { method: 'POST', headers: X, body: JSON.stringify({ model }) })).status, 200, `a page for ${model}`);
+  for (let i = 0; i < 400; i++) { const p = await ask(post_office, '/visits').catch(() => null); if (p?.status === 200 && p.text.includes('Visits')) break; await sleep(100); }
+  const first = (await ask(post_office, '/parcels')).text;
+  same([...first.matchAll(/<tr><td>(\d+)<\/td>/g)].map(m => m[1]), ['9007199254740993', '9007199254740992', '12'], 'each row has its own id, latest first, by number');
+  const left = (await rpc(post_office, 'app.pages.parcels_delete', ['9007199254740993', 1])).json;
+  same(left.result?.rows?.map(r => [r.id, r.label]), [['9007199254740992', 'even'], ['12', 'twelve']], 'Delete takes the row that was clicked, not the one a browser would round its id to');
+  const add = async (...a) => { const p = (await rpc(post_office, 'app.pages.parcels_create', a)).json; return p.ok ? p.result.rows.map(r => [r.label, r.code, r.parent, r.weight, r.pieces])[0] : p.error; };
+  same([await add('a', '', null, null, 2), await add('b', '', 12, 1.5, 2)], [['a', null, null, null, 2], ['b', null, 12, 1.5, 2]], 'a field left empty has no value: two rows without a code, and one without a parent');
+  same([await add('c', '', 1.5, null, 2), await add('c', '', 'x', null, 2), await add('c', '', null, 'x', 2), await add('c', '', 77, null, 2)], ['Parent has to be a whole number', 'Parent has to be a whole number', 'Weight has to be a number', "The row wasn't added"], 'and what is no number is refused');
+  check(fs.readFileSync(path.join(others, 'ui/pages/parcels.lync'), 'utf8').includes('parcels_create(label, code, parent === "" ? null : Number(parent), weight === "" ? null : Number(weight), Number(pieces))'), 'the form says so');
+  same(fs.readFileSync(path.join(others, 'ui/pages/visits.lync'), 'utf8').split('\n').filter(l => l.startsWith('// Not on')), ['// Not on this page: created_at. It is NOT NULL: adding a row fails until the function below that adds one gives it a value.'], 'a time that each row must have is named');
+} finally { await post_office.stop(); }
 done('Studio');

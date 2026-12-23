@@ -69,6 +69,9 @@ What is stricter, or answers differently:
   `lync queue:work` start again: see [Copies](deploying.md#copies). A small file, `app.sqlite-lyn`, stands beside
   the database now; keep it out of git, like `app.sqlite-wal`.
 - **The SQL Runner** stops statements that write after ten seconds as well; one without an end held the app until it was killed.
+- **The rule `email`** takes one plain address: a blank, a line break or a second address was accepted at its end until 0.3.1.
+  Trim what people type first, if you want to be kind. `mail_send` sends to the address in `<...>` only, and to nobody when there are two.
+- **Roles and permissions:** `lyn_perms_grant_role` and the others answer `false` when the database didn't take the change. They said `true`.
 - **Revoked tokens:** when the file given to `lyn_token_revoke` is there and can't be read or is damaged, every token counts as revoked, and
   `lyn_token_revoke` answers false. Until 0.3.1 none counted as revoked then, and the next one revoked replaced the list.
 - **`value={true}`** in a field is `1` in the page, as it is in the browser, and `0.0000001` is written `1e-7`, as JavaScript does.

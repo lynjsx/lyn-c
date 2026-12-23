@@ -23,7 +23,7 @@ LynVal *api_check_member(void) {
 |---|---|
 | `required` | not empty |
 | `min:3`, `max:40` | the length of text, the size of a number, the number of items in a list |
-| `email`, `url` | `url` is for `http` and `https` |
+| `email`, `url` | one address, without blanks; `url` is for `http` and `https` |
 | `numeric`, `integer` | a number, a whole number |
 | `in:S,M,L` | one of these |
 
