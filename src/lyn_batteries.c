@@ -270,6 +270,25 @@ static bool ip_in_csv(const char *ip, const char *csv) {
     return match;
 }
 
+void lyn_visitor_key(const char *ip, char out[64]) {
+    char host[64];
+    struct in_addr a4;
+    struct in6_addr a6;
+    static const unsigned char MAPPED[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+    const char *from = ip && *ip == '[' ? ip + 1 : ip ? ip : "", *colon = strchr(from, ':');
+    size_t n = from != ip && *from ? strcspn(from, "]") : colon && !strchr(colon + 1, ':') ? (size_t)(colon - from) : strlen(from);
+    snprintf(host, sizeof(host), "%.*s", (int)(n < sizeof(host) ? n : sizeof(host) - 1), from);
+    host[strcspn(host, "%")] = '\0'; /* fe80::1%en0 */
+    if (inet_pton(AF_INET, host, &a4) == 1) snprintf(out, 64, "%s", host);
+    else if (inet_pton(AF_INET6, host, &a6) != 1) snprintf(out, 64, "%.63s", ip && *ip ? ip : "?");
+    else if (memcmp(a6.s6_addr, MAPPED, 12) == 0) snprintf(out, 64, "%d.%d.%d.%d", a6.s6_addr[12], a6.s6_addr[13], a6.s6_addr[14], a6.s6_addr[15]);
+    else {
+        memset(a6.s6_addr + 8, 0, 8);
+        inet_ntop(AF_INET6, &a6, host, sizeof(host));
+        snprintf(out, 64, "%.58s/64", host);
+    }
+}
+
 char *lyn_resolve_client_ip(const char *remote_addr, const char *xff_hdr, const char *trusted_proxies_csv) {
     const char *rem = remote_addr ? remote_addr : "";
     if (!*rem) return lyn_strdup(""); /* nobody knows who it is: not this computer, and no proxy that somebody trusts */
