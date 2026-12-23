@@ -255,10 +255,10 @@ try {
   const follow = channels => new Promise(r => { const q = http.get({ host: '127.0.0.1', port: PORT, path: `/_lyn/live?stream=1&channels=${channels}`, agent: false, headers: { Accept: 'text/event-stream' } }, res => { res.on('data', () => {}); res.on('error', () => {}); r(res.statusCode); }); q.on('error', () => {}); streams.push(q); });
   same([await follow('orders'), await follow('orders,orders:1,orders:2'), await follow('orders:1')], [200, 200, 200], 'three pages follow');
   const followers = async () => Object.fromEntries((await live()).channels.slice(0, 3).map(c => [c.name, c.subscribers]));
-  await until('the streams are counted', async () => (await followers()).orders === 2);
+  await until('the streams are counted', async () => { const f = await followers(); return f.orders === 2 && f['orders:*'] === 2; });
   same(await followers(), { orders: 2, 'orders:*': 2, private: 0 }, 'a page counts once for a pattern');
   streams.splice(1).forEach(q => q.destroy());
-  await until('those that left aren\'t', async () => (await followers()).orders === 1);
+  await until('those that left aren\'t', async () => { const f = await followers(); return f.orders === 1 && f['orders:*'] === 0; });
   same(await followers(), { orders: 1, 'orders:*': 0, private: 0 }, 'and only while it is there');
   streams[0].destroy();
 
