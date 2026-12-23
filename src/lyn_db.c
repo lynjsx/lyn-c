@@ -886,7 +886,9 @@ int64_t lyn_model_create(LynDb *db, const LynModelSchema *schema, const LynVal *
     lynbuf_appendf(&sql, "INSERT INTO %s (", schema->table);
     for (size_t i = 0; i < f->u.o.len; i++) {
         if (i > 0) { lynbuf_puts(&sql, ", "); lynbuf_puts(&vals, ", "); }
-        lynbuf_puts(&sql, f->u.o.entries[i].key);
+        char *name = lyn_db_name(f->u.o.entries[i].key); /* a column may be called "order" */
+        lynbuf_puts(&sql, name);
+        free(name);
         lynbuf_putc(&vals, '?');
         lyn_arr_push(params, lyn_clone(f->u.o.entries[i].val));
     }
@@ -906,7 +908,9 @@ bool lyn_model_update(LynDb *db, const LynModelSchema *schema, int64_t id, const
     lynbuf_appendf(&sql, "UPDATE %s SET ", schema->table);
     for (size_t i = 0; i < f->u.o.len; i++) {
         if (i > 0) lynbuf_puts(&sql, ", ");
-        lynbuf_appendf(&sql, "%s = ?", f->u.o.entries[i].key);
+        char *name = lyn_db_name(f->u.o.entries[i].key);
+        lynbuf_appendf(&sql, "%s = ?", name);
+        free(name);
         lyn_arr_push(params, lyn_clone(f->u.o.entries[i].val));
     }
     lynbuf_appendf(&sql, " WHERE %s = ?", schema->pk ? schema->pk : "id");
@@ -917,26 +921,31 @@ bool lyn_model_update(LynDb *db, const LynModelSchema *schema, int64_t id, const
 }
 
 LynVal *lyn_model_find(LynDb *db, const LynModelSchema *schema, int64_t id) {
-    char sql[128];
-    snprintf(sql, sizeof(sql), "SELECT * FROM %s WHERE %s = ?", schema->table, schema->pk ? schema->pk : "id");
+    LynBuf sql;
+    lynbuf_init(&sql);
+    lynbuf_appendf(&sql, "SELECT * FROM %s WHERE %s = ?", schema->table, schema->pk ? schema->pk : "id");
     LynVal *p = lyn_arr(); lyn_arr_push(p, lyn_int(id));
-    LynVal *row = lyn_db_query_one(db, sql, p);
-    lyn_free(p);
+    LynVal *row = lyn_db_query_one(db, sql.data, p);
+    lynbuf_free(&sql); lyn_free(p);
     return row;
 }
 
 LynVal *lyn_model_all(LynDb *db, const LynModelSchema *schema) {
-    char sql[128];
-    snprintf(sql, sizeof(sql), "SELECT * FROM %s", schema->table);
-    return lyn_db_query(db, sql, NULL);
+    LynBuf sql;
+    lynbuf_init(&sql);
+    lynbuf_appendf(&sql, "SELECT * FROM %s", schema->table);
+    LynVal *rows = lyn_db_query(db, sql.data, NULL);
+    lynbuf_free(&sql);
+    return rows;
 }
 
 bool lyn_model_delete(LynDb *db, const LynModelSchema *schema, int64_t id) {
-    char sql[128];
-    snprintf(sql, sizeof(sql), "DELETE FROM %s WHERE %s = ?", schema->table, schema->pk ? schema->pk : "id");
+    LynBuf sql;
+    lynbuf_init(&sql);
+    lynbuf_appendf(&sql, "DELETE FROM %s WHERE %s = ?", schema->table, schema->pk ? schema->pk : "id");
     LynVal *p = lyn_arr(); lyn_arr_push(p, lyn_int(id));
-    int64_t rc = lyn_db_exec(db, sql, p);
-    lyn_free(p);
+    int64_t rc = lyn_db_exec(db, sql.data, p);
+    lynbuf_free(&sql); lyn_free(p);
     return rc > 0;
 }
 

@@ -133,6 +133,19 @@ try {
   same([await sql('PRAGMA integrity_check'), (await as('/me')).json.name], ['ok', 'Ada'], 'which is whole, with the session it has');
   same(await effects(file + '.old'), 'after,back,before,only in the old one', 'the old file has all that was written before it was moved');
 
+  /* the same while another program still reads the old one, so that its last changes stay in the -wal beside it */
+  await sql('VACUUM INTO ' + `'${file}.copy2'`);
+  const reader = spawn('sqlite3', ['-batch', file], { stdio: ['pipe', 'pipe', 'ignore'] });
+  reader.stdin.write('BEGIN;\nSELECT COUNT(*) FROM effects;\n');
+  await new Promise(r => reader.stdout.once('data', r));
+  same((await ask(s, '/pay', { ...pay, body: '{"amount":"in the old wal"}' })).json, 1, 'a change that stays in the -wal');
+  const before2 = s.log.length;
+  fs.renameSync(file + '.copy2', file);
+  await until('the server starts again', async () => /starting again/i.test(s.log.slice(before2)) && (await ask(s, '/rows')).text.includes('3 rows'));
+  same([(await ask(s, '/pay', { ...pay, body: '{"amount":"last"}' })).json, await effects(), await sql('PRAGMA integrity_check')], [1, 'before,job,last,new', 'ok'], 'what was left beside the old file never gets into the new one');
+  reader.stdin.end('COMMIT;\n');
+  await sql("DELETE FROM effects WHERE what = 'last'");
+
   /* damaged while it is open: errors, no crash */
   const good = fs.readFileSync(file);
   await sql('PRAGMA wal_checkpoint(TRUNCATE)');

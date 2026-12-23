@@ -96,4 +96,22 @@ const shared = await run(['check', boot('int shared(int n) { return n + 1; }')])
 check(shared.code === 0, 'app/boot.c with functions for the pages only is fine', shared.out);
 const typo = await run(['check', boot('void lyn_bootstrap(void) { }')]);
 check(typo.code === 1 && /has no void lyn_app_bootstrap/.test(typo.out), 'a name that is almost right is an error', typo.out);
+// ---- what the other commands print ----
+const listed = app('check-list', { 'ui/pages/index.lync': right['ui/pages/index.lync'], 'ui/pages/post/[id].lync': `${H}LynNode Post(LynVal *props) { return <p>{props.id}</p>; }\n`, 'ui/api.lync': `${H}
+// @Endpoint("GET", "/api/time")
+LynVal *time_now(void) { return lyn_int(1); }
+// @Endpoint("POST", "/api/pay")
+LynVal *pay(void) { return lyn_int(1); }
+// @Admin(title="Rebuild", group="Tools")
+// @Auth("admin")
+LynVal *rebuild(void) { return lyn_int(1); }
+` });
+const list = await run(['list', listed]), found = JSON.parse((await run(['list', listed, '--json'])).out);
+check(list.code === 0 && /\/post\/\[id\]|\/post\/:id/.test(list.out) && /GET +\/api\/time +\S*time_now/.test(list.out) && /POST +\/api\/pay +\S*pay/.test(list.out) && /Tools: Rebuild \(/.test(list.out), 'list names pages, endpoints and what is in the console', list.out);
+check(found.endpoints.length === 2 && found.routes.length === 2 && found.admin.length === 1, 'and the same as JSON', JSON.stringify(found).slice(0, 600));
+const keys = [await run(['service:keygen']), await run(['service:keygen'])].map(r => Object.fromEntries(r.out.trim().split('\n').map(l => l.split(/=(.*)/s))));
+check(keys.every(k => Buffer.from(k.ED25519_PUBLIC_KEY, 'base64url').length === 32 && Buffer.from(k.ED25519_SECRET_KEY, 'base64url').length === 64 && /^[0-9a-f]{64}$/.test(k.SERVICE_HMAC_SECRET)) && keys[0].SERVICE_HMAC_SECRET !== keys[1].SERVICE_HMAC_SECRET, 'service:keygen makes new keys each time', JSON.stringify(keys));
+const unknown = await run(['serv', listed]), said = await run(['compile', `${listed}/ui/api.lync`]), not = await run(['compile', `${listed}/nothing.lync`]);
+check(unknown.code === 1 && /Unknown command serv\. See: lync help/.test(unknown.out + (unknown.err || '')), 'a command that is none', unknown.out);
+check(said.code === 0 && /=== C ===/.test(said.out) && not.code === 1, 'compile shows what a file becomes, or fails', said.out.slice(0, 200) + not.out);
 done('Check');
