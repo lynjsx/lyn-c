@@ -400,8 +400,10 @@ const HASH = 'pbkdf2-of-ada', accounts = app('studio-accounts', {
 void lyn_app_bootstrap(LynApp *app) {
     (void)app;
     db_exec("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT, role TEXT NOT NULL DEFAULT 'member', is_admin INTEGER, password_hash TEXT NOT NULL, remember_token TEXT);"
-            "CREATE TABLE IF NOT EXISTS keys (token TEXT PRIMARY KEY, name TEXT) WITHOUT ROWID", NULL);
+            "CREATE TABLE IF NOT EXISTS keys (token TEXT PRIMARY KEY, name TEXT) WITHOUT ROWID;"
+            "CREATE TABLE IF NOT EXISTS orders (user_id INTEGER REFERENCES users (id))", NULL);
     db_exec("INSERT OR IGNORE INTO users VALUES (1,'Ada','ada@example.com','admin',1,'${HASH}','remember-ada')", NULL);
+    db_exec("INSERT INTO orders SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM orders)", NULL);
 }\n`,
   'ui/pages/index.lync': '#include "lyn.h"\nLynNode Index(void) { return <p>x</p>; }\n' });
 const keep = await serve(accounts, PORT);
@@ -416,6 +418,8 @@ try {
   same(comment(), ['// Not on this page: role, which says who may do what. It is NOT NULL: a new row gets the default of the column.', '// Not on this page: password_hash, a secret. It is NOT NULL: adding a row fails until the function below that adds one gives it a value.'], 'it says which ones a row must have');
   const gone = await rpc(keep, 'app.pages.users_delete', [99, 1]), added = await rpc(keep, 'app.pages.users_create', ['Bo', 'bo@example.com']);
   same([gone.status, gone.text.includes('ada@example.com'), HIDDEN.filter(h => gone.text.includes(h)), added.status], [200, true, [], 422], 'what its functions give back neither');
+  const refused = await rpc(keep, 'app.pages.users_delete', [1, 1]);
+  same([refused.status, refused.json.error, (await ask(keep, '/users')).text.includes('ada@example.com')], [409, "The row wasn't deleted", true], 'a row that others need stays, and the page says so');
   same((await make({ model: 'users', fields: 'name:string, role:string, password_hash:string', force: true })).status, 200, 'who names the columns gets them');
   const named = await appears('<th>Role</th>');
   same([named.text?.includes('ada@example.com'), named.text?.includes(HASH), comment()], [false, true, []], 'just these');

@@ -66,7 +66,8 @@ What is stricter, or answers differently:
 - **Permissions:** when the tables of roles and permissions can't be read, nobody has a permission.
 - **A database file that is moved away or replaced while the app runs:** until 0.3.1 the app went on writing into the old file, and
   the new one could be damaged. Now statements fail while no file is there, and with another file `lync serve` and
-  `lync queue:work` start again: see [Copies](deploying.md#copies).
+  `lync queue:work` start again: see [Copies](deploying.md#copies). A small file, `app.sqlite-lyn`, stands beside
+  the database now; keep it out of git, like `app.sqlite-wal`.
 - **The SQL Runner** stops statements that write after ten seconds as well; one without an end held the app until it was killed.
 - **Revoked tokens:** when the file given to `lyn_token_revoke` is there and can't be read or is damaged, every token counts as revoked, and
   `lyn_token_revoke` answers false. Until 0.3.1 none counted as revoked then, and the next one revoked replaced the list.

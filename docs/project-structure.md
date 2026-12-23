@@ -12,7 +12,7 @@ syntax change. In lyn-c the code entry is `app/boot.c`, and a file says its name
 my-app/
 ├── lyn.json              the project's settings (below)
 ├── .env                  APP_ENV, a random APP_KEY, the app's name; never committed
-├── .gitignore            .env, the cache, storage/, database/*.sqlite
+├── .gitignore            .env, the cache, storage/, database/*.sqlite*
 ├── ui/
 │   ├── pages/            pages: ui/pages/index.lync is /, ui/pages/layout.lync goes around them
 │   └── components/       components the pages use

@@ -641,7 +641,7 @@ static char *crud_source(const char *comp, const char *fn, const char *name, con
 
     /* delete */
     P("%s// @RateLimit(60, 60)\nLynVal *%s_delete(%sid%s) {\n"
-      "    db_exec(\"DELETE FROM %s WHERE %s = ?\", lyn_arr1(%s(id)));\n    return %s_data(%s);\n}\n",
+      "    if (db_exec(\"DELETE FROM %s WHERE %s = ?\", lyn_arr1(%s(id))) < 0) { lyn_throw(409, \"The row wasn't deleted\"); return NULL; }\n    return %s_data(%s);\n}\n",
       guard, fn, key->text ? "const char *" : "int64_t ", virt ? "" : ", int64_t page", table, idcol, key->text ? "lyn_str" : "lyn_int", fn, virt ? "" : "page");
     free(table);
     free(idcol);

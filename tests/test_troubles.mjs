@@ -169,4 +169,24 @@ try {
 } finally { worker.kill('SIGTERM'); await s.stop(); }
 await until('queue:work ends when it is asked', async () => worker.exitCode !== null);
 check(/\d+ jobs? done/.test(said) && !/signal|not authorized/.test(said + s.log), 'and says how many it did', said);
+
+/* ---------------- a worker that was killed leaves its last changes in the -wal, and then a copy is put back ---------------- */
+const killed = spawn(LYNC, ['queue:work', dir], { stdio: 'ignore' });
+const add = what => sql(`INSERT INTO lyn_jobs (type, payload, priority, owner_id, max_attempts, available_at, created_at, updated_at) VALUES ('note', '"${what}"', 0, '', 1, 0, 0, 0)`);
+try {
+  await add('kept');
+  await until('a worker works', async () => (await effects()).includes('kept'));
+  await sql(`.backup '${file}.copy4'`);
+  await add('later than the copy');
+  await until('and goes on', async () => (await effects()).includes('later'));
+} finally { killed.kill('SIGKILL'); await new Promise(r => killed.exitCode === null && killed.signalCode === null ? killed.once('exit', r) : r()); }
+check(fs.statSync(file + '-wal').size > 0, 'its last changes are in the -wal');
+fs.renameSync(file + '.copy4', file);
+s = await serve(dir, PORT);
+try {
+  const rows = (await effects()).split(',');
+  same([rows.includes('kept'), rows.includes('later than the copy'), await sql('PRAGMA integrity_check')], [true, false, 'ok'], 'the copy is what it was, not mixed with them');
+  same([(await ask(s, '/pay', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"amount":"after it"}' })).json, (await effects()).includes('after it')], [1, true], 'and can be written');
+  check(fs.statSync(file + '-wal.old').size > 0 && /The last changes of the database that was at .*app\.sqlite-wal\.old/.test(s.log), 'they are kept beside it, and the server says where', s.log);
+} finally { await s.stop(); }
 done('Troubles');

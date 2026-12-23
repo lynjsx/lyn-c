@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <math.h>
+#include <sqlite3.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -476,7 +477,43 @@ static void test_values(void) {
     CHECK(lyn_json_parse_ex(NULL, 0, 100, 5, why, sizeof(why)) == NULL && *why && lyn_json_parse_ex("[1, 2, 3]", 9, 5, 5, why, sizeof(why)) == NULL && strstr(why, "maximum size"), "Nothing, and too much");
 }
 
+static bool put_there(const char *path, const char *sql) { /* a copy, made elsewhere and moved over what is there */
+    char copy[200];
+    snprintf(copy, sizeof(copy), "%s.copy", path);
+    sqlite3 *h = NULL;
+    bool ok = sqlite3_open(copy, &h) == SQLITE_OK && sqlite3_exec(h, sql, NULL, NULL, NULL) == SQLITE_OK;
+    sqlite3_close(h);
+    return ok && rename(copy, path) == 0;
+}
+
+static void test_another_file(void) {
+    char dir[] = "build/other-XXXXXX", f[80], x[100];
+    CHECK(mkdtemp(dir) != NULL, "a folder");
+    snprintf(f, sizeof(f), "%s/a.sqlite", dir);
+    LynDb *a = lyn_db_open(f);
+    CHECK(lyn_db_exec(a, "CREATE TABLE t (n TEXT)", NULL) >= 0 && lyn_db_exec(a, "INSERT INTO t VALUES ('of a')", NULL) == 1, "One is open");
+    LynDb *same = lyn_db_open(f);
+    CHECK(row_is(lyn_db_query(same, "SELECT * FROM t", NULL), "[{\"n\":\"of a\"}]") && lyn_db_exec(same, "INSERT INTO t VALUES ('of a, too')", NULL) == 1, "and once more: its -wal counts for both");
+    lyn_db_close(same);
+    CHECK(put_there(f, "CREATE TABLE t (n TEXT); INSERT INTO t VALUES ('of b')"), "A copy goes to its place");
+    LynDb *b = lyn_db_open(f); /* before the first one is closed: another process does that */
+    CHECK(row_is(lyn_db_query(b, "SELECT * FROM t", NULL), "[{\"n\":\"of b\"}]") && lyn_db_exec(b, "INSERT INTO t VALUES ('to b')", NULL) == 1, "Who opens it gets the copy, without the changes of the other");
+    lyn_db_follow(a);
+    a->quiet = true;
+    CHECK(lyn_db_exec(a, "INSERT INTO t VALUES ('lost')", NULL) < 0 && lyn_db_query_one(a, "SELECT * FROM t", NULL) == NULL, "The first one writes and reads nothing any more");
+    lyn_db_close(a);
+    CHECK(lyn_db_exec(b, "INSERT INTO t VALUES ('to b, too')", NULL) == 1, "and takes nothing with it when it's closed");
+    lyn_db_close(b);
+    b = lyn_db_open(f);
+    CHECK(row_is(lyn_db_query(b, "SELECT * FROM t", NULL), "[{\"n\":\"of b\"},{\"n\":\"to b\"},{\"n\":\"to b, too\"}]") && row_is(lyn_db_query_one(b, "PRAGMA integrity_check", NULL), "{\"integrity_check\":\"ok\"}"), "The copy is whole, with all that was added");
+    lyn_db_close(b);
+    static const char *const LEFT[] = {"", "-wal", "-shm", "-wal.old", "-lyn"};
+    for (int i = 0; i < 5; i++) { snprintf(x, sizeof(x), "%s%s", f, LEFT[i]); unlink(x); }
+    CHECK(rmdir(dir) == 0, "nothing else is left");
+}
+
 int main(void) {
+    test_another_file();
     test_jobs_in_memory();
     test_values();
     test_page();

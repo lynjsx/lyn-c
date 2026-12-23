@@ -102,6 +102,10 @@ mv /srv/shop/database/back.sqlite /srv/shop/database/app.sqlite
 `cp` straight over the file of a running app mixes the two. While no file is there, statements fail, and nothing is lost in a file
 that nobody finds.
 
+SQLite keeps the last changes in a file beside the database, `app.sqlite-wal`. After an app was killed, or while it still runs, that
+one belongs to the old database. Lyn moves it to `app.sqlite-wal.old` before it opens another one; `app.sqlite-lyn` is its note of
+which belongs to which. Other programs don't do that: let the app start first, and open the new file with `sqlite3` after that.
+
 ## Is it up?
 
 `/_lyn/health` answers `{"ok":true}`.

@@ -76,6 +76,40 @@ static bool file_at(const char *path, const char *more, int64_t id[2], uint64_t 
 
 static bool same_file(const int64_t a[2], const int64_t b[2]) { return a[0] == b[0] && a[1] == b[1]; }
 
+/* SQLite finds the -wal by its name. When a copy was moved to the place of a database whose -wal is still there, because another
+ * process hasn't closed the old one yet or the app was killed, it would write the old one's changes into the copy, which is
+ * damaged then. So <database>-lyn says which file the -wal was made for. */
+static void note_wal(const LynDb *db) {
+    char full[4200], text[120];
+    if (snprintf(full, sizeof(full), "%s-lyn", db->path) >= (int)sizeof(full)) return;
+    int n = snprintf(text, sizeof(text), "%lld %lld %lld %lld\n", (long long)db->file[0], (long long)db->file[1], (long long)db->wal[0], (long long)db->wal[1]);
+    lyn_write_file_atomic(full, text, (size_t)n, 0600);
+}
+
+/* The -wal and -shm of a file that isn't here any more go out of the way; changes that aren't in that file yet are kept */
+static void put_away(const char *path) {
+    char wal[4200], shm[4200], kept[4200];
+    struct stat st;
+    if (snprintf(kept, sizeof(kept), "%s-wal.old", path) >= (int)sizeof(kept)) return;
+    snprintf(wal, sizeof(wal), "%s-wal", path);
+    snprintf(shm, sizeof(shm), "%s-shm", path);
+    unlink(shm); /* first: a -wal without it is read from its beginning */
+    if (stat(wal, &st) != 0) return;
+    if (st.st_size == 0) { unlink(wal); return; }
+    if (rename(wal, kept) == 0) fprintf(stderr, "[lyn] The last changes of the database that was at %s before are in %s\n", path, kept);
+}
+
+static void leave_old_wal(const char *path) {
+    int64_t file[2], wal[2];
+    long long of[4];
+    char full[4200];
+    if (!file_at(path, "", file, NULL) || !file_at(path, "-wal", wal, NULL) || snprintf(full, sizeof(full), "%s-lyn", path) >= (int)sizeof(full)) return;
+    char *text = lyn_read_file_alloc(full, NULL);
+    bool other = text && sscanf(text, "%lld %lld %lld %lld", &of[0], &of[1], &of[2], &of[3]) == 4 && wal[0] == of[2] && wal[1] == of[3] && (file[0] != of[0] || file[1] != of[1]);
+    free(text);
+    if (other) put_away(path);
+}
+
 int lyn_db_look(const LynDb *db, uint64_t *seen) {
     int64_t now[2];
     if (!db || !db->file[1]) return 0; /* in memory */
@@ -90,7 +124,11 @@ static int refuse(void *u, int what, const char *a, const char *b, const char *c
 void lyn_db_follow(LynDb *db) {
     int now = lyn_db_look(db, NULL);
     if (!db || !db->file[1]) return;
-    if (now == 0 && !file_at(db->path, "-wal", db->wal, NULL)) db->wal[1] = 0;
+    if (now == 0) {
+        int64_t was[2] = {db->wal[0], db->wal[1]};
+        if (!file_at(db->path, "-wal", db->wal, NULL)) db->wal[1] = 0;
+        else if (!same_file(was, db->wal)) note_wal(db);
+    }
     if ((now != 0) == db->away) return;
     pthread_mutex_lock(&db->mu);
     db->away = now != 0;
@@ -115,17 +153,24 @@ LynDb *lyn_db_open(const char *path) {
             free(dir);
         }
     }
+    bool in_file = strcmp(path, ":memory:") != 0;
+    if (in_file) leave_old_wal(path);
     sqlite3 *h = NULL;
     if (sqlite3_open(path, &h) != SQLITE_OK) {
         if (h) sqlite3_close(h);
         return NULL;
     }
     sqlite3_busy_timeout(h, 5000);
-    sqlite3_exec(h, "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;", NULL, NULL, NULL);
+    sqlite3_exec(h, "PRAGMA foreign_keys=ON", NULL, NULL, NULL);
+    /* Two processes that open a new file at once: SQLite tells one of them at once that it's locked, without waiting */
+    for (double t0 = now_ms(); sqlite3_exec(h, "PRAGMA journal_mode=WAL", NULL, NULL, NULL) == SQLITE_BUSY && now_ms() - t0 < 5000;) nanosleep(&(struct timespec){0, 20000000}, NULL);
     LynDb *db = (LynDb *)calloc(1, sizeof(LynDb));
     db->sqlite_handle = h;
     db->path = lyn_strdup(path);
-    if (strcmp(path, ":memory:") != 0) file_at(path, "", db->file, NULL);
+    if (in_file && file_at(path, "", db->file, NULL)) {
+        sqlite3_exec(h, "SELECT 1 FROM sqlite_master LIMIT 1", NULL, NULL, NULL); /* the -wal is there from the first look on */
+        if (file_at(path, "-wal", db->wal, NULL)) note_wal(db);
+    }
     pthread_mutex_init(&db->mu, NULL);
     db->query_log = lyn_arr();
     db->log_queries = true;
@@ -140,17 +185,12 @@ void lyn_db_close(LynDb *db) {
     if (left) { /* the file goes whole to wherever it was moved: SQLite leaves its last changes in the -wal then */
         sqlite3_set_authorizer(h, NULL, NULL);
         sqlite3_wal_checkpoint_v2(h, NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
+        int keep = 1; /* SQLite would delete the -wal by its name, and that may be the new file's by now */
+        sqlite3_file_control(h, NULL, SQLITE_FCNTL_PERSIST_WAL, &keep);
     }
     if (h) sqlite3_close(h);
     int64_t wal[2];
-    if (left && db->wal[1] && file_at(db->path, "-wal", wal, NULL) && same_file(wal, db->wal)) {
-        /* and what stands beside the new file isn't taken for its own */
-        static const char *const BESIDE[] = {"-wal", "-shm"};
-        for (int i = 0; i < 2; i++) {
-            char full[4200];
-            if (snprintf(full, sizeof(full), "%s%s", db->path, BESIDE[i]) < (int)sizeof(full)) unlink(full);
-        }
-    }
+    if (left && db->wal[1] && file_at(db->path, "-wal", wal, NULL) && same_file(wal, db->wal)) put_away(db->path);
     db->sqlite_handle = NULL;
     pthread_mutex_unlock(&db->mu);
     pthread_mutex_destroy(&db->mu);
