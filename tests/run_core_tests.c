@@ -7,14 +7,18 @@
 #include "lyn_http.h"
 #include "lyn_sandbox.h"
 #include <assert.h>
+#include <arpa/inet.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <math.h>
+#include <netinet/in.h>
+#include <signal.h>
 #include <sqlite3.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -50,6 +54,55 @@ static bool masks(const LynEnv *env, const char *text, const char *want) {
     if (!same) fprintf(stderr, "  \"%s\"\n  is \"%s\"\n", text, got);
     free(got);
     return same;
+}
+
+/* Sends a mail through a relay that is a process of its own, and says to whom the relay was told to send it ("" = nothing arrived) */
+static char *handed_to(const char *to) {
+    int said[2], one = 1, at = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in here = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t len = sizeof(here);
+    setsockopt(at, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    if (at < 0 || bind(at, (struct sockaddr *)&here, len) != 0 || listen(at, 1) != 0 || getsockname(at, (struct sockaddr *)&here, &len) != 0 || pipe(said) != 0) return lyn_strdup("no relay");
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(said[0]);
+        alarm(20);
+        int c = accept(at, NULL, NULL);
+        FILE *in = fdopen(c, "r");
+        char line[2000];
+        bool data = false;
+        (void)!write(c, "220 a\r\n", 7);
+        while (fgets(line, sizeof(line), in)) {
+            if (data) { data = strcmp(line, ".\r\n") != 0; if (data) continue; }
+            if (strncmp(line, "RCPT TO:", 8) == 0) (void)!write(said[1], line + 8, strcspn(line + 8, "\r\n"));
+            if (strncmp(line, "DATA", 4) == 0) { data = true; (void)!write(c, "354 b\r\n", 7); } else (void)!write(c, "250 c\r\n", 7);
+        }
+        _exit(0);
+    }
+    close(at);
+    close(said[1]);
+    LynMailer m;
+    lyn_mailer_init_smtp(&m, "127.0.0.1", ntohs(here.sin_port));
+    bool sent = lyn_mailer_send(&m, "shop@shop.test", to, "Tea", "It is ready", false);
+    lyn_mailer_free(&m);
+    if (!sent) kill(pid, SIGKILL); /* it may still wait for somebody */
+    char got[600] = "";
+    ssize_t n = read(said[0], got, sizeof(got) - 1);
+    got[n > 0 ? n : 0] = '\0';
+    close(said[0]);
+    waitpid(pid, NULL, 0);
+    return lyn_strdup(got);
+}
+
+/* What an upload is called whose browser says this name */
+static char *upload_name(const char *said) {
+    char body[600], err[200] = "";
+    snprintf(body, sizeof(body), "--x\r\nContent-Disposition: form-data; name=\"f\"; filename=\"%s\"\r\n\r\ntea\r\n--x--\r\n", said);
+    LynVal *v = lyn_parse_multipart("multipart/form-data; boundary=x", body, strlen(body), err, sizeof(err));
+    char *name = lyn_strdup(lyn_obj_get_str(lyn_arr_get(lyn_obj_get(v, "files"), 0), "filename", err));
+    lyn_free(v);
+    return name;
 }
 
 static bool url_is(const char *url, const char *want) {
@@ -353,6 +406,24 @@ static void test_batteries(void) {
     CHECK(symlink("..", out) == 0 && !lyn_disk_put(&d, "out/x.txt", "x", 1) && !lyn_disk_put(&d, "out/new/x.txt", "x", 1) && !lyn_disk_delete(&d, "out/x.txt") && !lyn_disk_delete(&d, "../x"), "none outside it, through a link neither");
     CHECK(lyn_disk_delete(&d, "in/a.txt") && !lyn_disk_exists(&d, "in/a.txt") && !lyn_disk_delete(&d, "in/a.txt"), "and it is deleted once");
     unlink(out);
+    /* A signed address is for one path and one time, however long the path is */
+    char long_path[1500], sig[65] = "";
+    memset(long_path, 'a', sizeof(long_path));
+    for (size_t i = 100; i < sizeof(long_path); i += 100) long_path[i] = '/';
+    long_path[sizeof(long_path) - 1] = '\0';
+    char *url = lyn_disk_signed_url(&d, long_path, 60);
+    long long until = atoll(strstr(url, "&exp=") + 5);
+    snprintf(sig, sizeof(sig), "%s", strstr(url, "&sig=") + 5);
+    free(url);
+    CHECK(lyn_disk_verify_signed_url(&d, long_path, until, sig) && !lyn_disk_verify_signed_url(&d, long_path, until + 1000000, sig), "The time of a long address is signed");
+    long_path[sizeof(long_path) - 2] = 'b';
+    CHECK(!lyn_disk_verify_signed_url(&d, long_path, until, sig), "and so is the end of its path");
+    char *deep = malloc(PATH_MAX + 200), abs[PATH_MAX];
+    memset(deep, 'a', PATH_MAX + 199);
+    for (int i = 100; i < PATH_MAX + 199; i += 100) deep[i] = '/';
+    deep[PATH_MAX + 199] = '\0';
+    CHECK(!lyn_disk_resolve_safe(&d, deep, abs, sizeof(abs)), "A path that is too long is none, not the beginning of it");
+    free(deep);
     snprintf(out, sizeof(out), "%s/in", dir);
     rmdir(out);
     CHECK(rmdir(dir) == 0, "nothing of it is left");
@@ -372,6 +443,26 @@ static void test_batteries(void) {
     CHECK(lyn_arr_len(mails) == 1 && strcmp(lyn_obj_get_str(lyn_arr_get(mails, 0), "subject", ""), "Tea") == 0, "the one that was sent");
     lyn_free(mails); lyn_free(none);
     lyn_mailer_free(&m);
+
+    static const char *const TO[][2] = {{"me@x.test", "<me@x.test>"}, {"Me <me@x.test>", "<me@x.test>"}, {"\"Jo <other@y.test>\" <me@x.test>", "<me@x.test>"}, {"\"Jo \\\" <other@y.test>\" <me@x.test> ", "<me@x.test>"},
+        {"Jo <other@y.test> <me@x.test>", ""}, {"<me@x.test>, other@y.test", ""}, {"me@x.test, other@y.test", ""}, {"\"Jo <other@y.test>\"", ""}, {"Jo <me@x.test", ""}, {"Jo <>", ""}, {"nobody", ""}};
+    for (size_t i = 0; i < sizeof(TO) / sizeof(*TO); i++) {
+        char *got = handed_to(TO[i][0]);
+        if (strcmp(got, TO[i][1]) != 0) fprintf(stderr, "  %s went to \"%s\"\n", TO[i][0], got);
+        CHECK(strcmp(got, TO[i][1]) == 0, "A mail goes to the address, not to what a name says");
+        free(got);
+    }
+    char *mail = lyn_smtp_format_message("a@x.test", "b@x.test", "Tea", "one\r.\rtwo\n.\r\nthree", false, NULL, 0);
+    CHECK(strstr(mail, "\r\n\r\none\r\n..\r\ntwo\r\n..\r\nthree\r\n.\r\n") != NULL, "No line of a mail ends it, whatever ends the line");
+    free(mail);
+
+    static const char *const FILES[][2] = {{"tea.txt", "tea.txt"}, {"C:\\\\tmp\\\\tea.txt", "tea.txt"}, {".htaccess", "htaccess"}, {"<.htaccess", "htaccess"}, {"?..", "file"}, {"*. .|.env", "env"}, {"a. b.c", "a. b.c"}, {"..", "file"}};
+    for (size_t i = 0; i < sizeof(FILES) / sizeof(*FILES); i++) {
+        char *got = upload_name(FILES[i][0]);
+        if (strcmp(got, FILES[i][1]) != 0) fprintf(stderr, "  %s is called \"%s\"\n", FILES[i][0], got);
+        CHECK(strcmp(got, FILES[i][1]) == 0, "An upload's name has no path and begins with no dot");
+        free(got);
+    }
 
     LynLive l;
     lyn_live_init(&l);
@@ -397,6 +488,17 @@ static void test_batteries(void) {
     LynVal *errs = lyn_obj_get(got, "errors");
     CHECK(errs->u.o.len == 3 && lyn_obj_has(errs, "at") && lyn_obj_has(errs, "js") && lyn_obj_has(errs, "two"), "What counts as an address on the web");
     lyn_free(rules); lyn_free(data); lyn_free(got);
+
+    rules = lyn_json_parse("{\"to\": \"email\"}", NULL, 0);
+    static const char *const MAILS[] = {"a@b.test", "a.b+c@b.co.test", "\xc3\xa9@b.test", "a@b.test\n", "\na@b.test", "a@b.test\r\nBcc: c@d.test", "a b@c.test", "a@b.test ", "<a@b.test>", "a@b.test,c", "a@b.test;c", "a\t@b.test", "a@b", "@b.test", "a@@b.test", "a@b.test\x7f"};
+    for (size_t i = 0; i < sizeof(MAILS) / sizeof(*MAILS); i++) {
+        data = lyn_obj();
+        lyn_obj_set_str(data, "to", MAILS[i]);
+        got = lyn_validate(data, rules);
+        CHECK(lyn_obj_has(lyn_obj_get(got, "errors"), "to") == (i > 2), MAILS[i]);
+        lyn_free(data); lyn_free(got);
+    }
+    lyn_free(rules);
 }
 
 /* What is said about a job at each step; the same without a database (tests, and programs without one) as with it */
@@ -1164,7 +1266,17 @@ int main(void) {
     {
         static const char *const T[][4] = {
             {"203.0.113.5", "10.0.0.1", "", "203.0.113.5"}, {"127.0.0.1", "203.0.113.5, 10.0.0.2", "127.0.0.1, 10.0.0.2", "203.0.113.5"},
-            {"127.0.0.1", NULL, "127.0.0.1", "127.0.0.1"}, {"", "127.0.0.1", "127.0.0.1", ""}, {NULL, NULL, "", ""}, {"", "203.0.113.5", "*", ""}};
+            {"127.0.0.1", NULL, "127.0.0.1", "127.0.0.1"}, {"", "127.0.0.1", "127.0.0.1", ""}, {NULL, NULL, "", ""}, {"", "203.0.113.5", "*", ""},
+            {"127.0.0.1", "10.0.0.9, 10.0.0.2 ,, ", "127.0.0.1, 10.0.0.2, 10.0.0.9", "10.0.0.9"}, {"127.0.0.1", " , ", "127.0.0.1", "127.0.0.1"}, {"127.0.0.1", "1.1.1.1 , 203.0.113.5", "127.0.0.1", "203.0.113.5"}};
+        /* a visitor writes a long list himself: what the proxy added at its end counts */
+        LynBuf many;
+        lynbuf_init(&many);
+        for (int i = 0; i < 200; i++) lynbuf_puts(&many, "198.51.100.1, ");
+        lynbuf_puts(&many, "203.0.113.5");
+        char *who = lyn_resolve_client_ip("127.0.0.1", many.data, "127.0.0.1");
+        CHECK(strcmp(who, "203.0.113.5") == 0, who);
+        free(who);
+        lynbuf_free(&many);
         for (size_t i = 0; i < sizeof(T) / sizeof(*T); i++) {
             char *ip = lyn_resolve_client_ip(T[i][0], T[i][1], T[i][2]);
             CHECK(strcmp(ip, T[i][3]) == 0, ip);
