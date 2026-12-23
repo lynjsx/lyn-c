@@ -104,6 +104,16 @@ static uint64_t sources(const char *root) {
     return mix(h, &sum, sizeof(sum));
 }
 
+/* A copy of the database was put back: true once it is whole (two looks see the same) */
+typedef struct { bool there; uint64_t seen; } Replaced;
+static bool replaced(const LynDb *db, Replaced *before) {
+    uint64_t seen = 0;
+    bool there = lyn_db_look(db, &seen) > 0, whole = there && before->there && before->seen == seen;
+    before->there = there;
+    before->seen = seen;
+    return whole;
+}
+
 /* ---------------- The worker ---------------- */
 
 /* ready: a byte goes here when the app answers. alive: closed when the parent is gone. again: this isn't the first
@@ -129,9 +139,11 @@ static int worker(const char *dir, int listen_fd, int ready, int alive, bool aga
     close(ready);
 
     int code = 0;
+    Replaced other = {0};
     while (!g_stop) {
         struct pollfd pf = {alive, POLLIN, 0};
         if (poll(&pf, 1, 250) > 0) { char c; if (read(alive, &c, 1) <= 0) break; }
+        if (replaced(app->db, &other)) { code = EXIT_RELOAD; break; }
         if (!dev) continue;
         /* a file that is still being written: wait until two looks in a row see the same */
         uint64_t now = sources(dir);
@@ -236,8 +248,8 @@ int lyn_serve(const char *root_dir, const char *host, int port) {
     return 0;
 }
 
-/* lync queue:work: jobs in a process beside the server. once: until nothing waits */
-int lyn_queue_work(const char *dir, bool once) {
+/* Jobs until it is told to stop, or nothing waits (once): how it ends, or EXIT_RELOAD when the database is another one now */
+static int work_queue(const char *dir, bool once, int *done) {
     LynVal *errors = NULL;
     LynApp *app = lyn_app_load(dir, &errors);
     if (!app) { lyn_print_errors(errors); lyn_free(errors); return 1; }
@@ -248,20 +260,29 @@ int lyn_queue_work(const char *dir, bool once) {
         return 1;
     }
     lyn_activity_keep(app);
+    int code = 0;
+    Replaced other = {0};
+    while (!g_stop) {
+        if (lyn_work_one_job(app)) { (*done)++; continue; }
+        if (replaced(app->db, &other)) { code = EXIT_RELOAD; break; }
+        if (once && !other.there) { code = app->db->away ? 1 : 0; break; }
+        nap_ms(500);
+    }
+    lyn_app_free(app);
+    return code;
+}
+
+/* lync queue:work: jobs in a process beside the server */
+int lyn_queue_work(const char *dir, bool once) {
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = on_stop;
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
-    int done = 0;
-    while (!g_stop) {
-        if (lyn_work_one_job(app)) { done++; continue; }
-        if (once) break;
-        nap_ms(500);
-    }
-    printf("%d job%s done\n", done, done == 1 ? "" : "s");
-    lyn_app_free(app);
-    return 0;
+    int done = 0, code;
+    while ((code = work_queue(dir, once, &done)) == EXIT_RELOAD) lyn_paths_quiet();
+    if (code == 0) printf("%d job%s done\n", done, done == 1 ? "" : "s");
+    return code;
 }
 
 int lyn_schedule_run(const char *dir, const char *id, int out) {

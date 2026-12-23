@@ -1451,6 +1451,7 @@ void lyn_http_handle(LynApp *app, LynVal *req, LynHttpResponse *resp) {
     /* The app itself: one request at a time */
     lyn_rt_lock();
     {
+        lyn_db_follow(app->db);
         size_t q_start = lyn_db_logged(app->db);
         LynReqCtx rc;
         lyn_req_init(&rc, app, req);

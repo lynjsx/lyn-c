@@ -18,6 +18,7 @@ static void begin(LynReqCtx *rc, LynApp *app, LynVal **req, const char *path) {
     lyn_obj_set_str(*req, "method", "JOB");
     lyn_obj_set_str(*req, "path", path);
     lyn_rt_lock();
+    lyn_db_follow(app->db);
     lyn_req_init(rc, app, *req);
 }
 
@@ -32,7 +33,8 @@ static void end(LynReqCtx *rc, LynVal *req, const char *what) {
  * while a request has a transaction open is back in the queue when that is undone, and would run a second time. */
 bool lyn_work_one_job(LynApp *app) {
     lyn_rt_lock();
-    LynVal *job = lyn_queue_pop(&app->queue, LYN_QUEUE_LEASE), *req;
+    lyn_db_follow(app->db);
+    LynVal *job = app->db && app->db->away ? NULL : lyn_queue_pop(&app->queue, LYN_QUEUE_LEASE), *req;
     if (!job) { lyn_rt_unlock(); return false; }
     int64_t id = lyn_obj_get_int(job, "id", 0);
     const char *type = lyn_obj_get_str(job, "type", ""), *lease = lyn_obj_get_str(job, "lease", "");

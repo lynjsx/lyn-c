@@ -91,6 +91,17 @@ sqlite3 /srv/shop/database/app.sqlite ".backup /srv/backup/shop.sqlite"
 
 Copy `storage/` too.
 
+To put a copy back while the app runs, move it over the old file (`mv`): `lync serve` and `lync queue:work` see that and start again
+with it.
+
+```bash
+cp /srv/backup/shop.sqlite /srv/shop/database/back.sqlite
+mv /srv/shop/database/back.sqlite /srv/shop/database/app.sqlite
+```
+
+`cp` straight over the file of a running app mixes the two. While no file is there, statements fail, and nothing is lost in a file
+that nobody finds.
+
 ## Is it up?
 
 `/_lyn/health` answers `{"ok":true}`.

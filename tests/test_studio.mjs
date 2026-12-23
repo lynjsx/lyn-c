@@ -419,8 +419,8 @@ try {
   same((await make({ model: 'users', fields: 'name:string, role:string, password_hash:string', force: true })).status, 200, 'who names the columns gets them');
   const named = await appears('<th>Role</th>');
   same([named.text?.includes('ada@example.com'), named.text?.includes(HASH), comment()], [false, true, []], 'just these');
-  const by = await rpc(keep, 'app.pages.users_create', ['Bo', 'editor', 'x']);
-  same([by.status, by.text.includes('editor')], [200, true], 'and can add a row', by.text);
+  const by = await rpc(keep, 'app.pages.users_create', ['007', '+1.50', '1e5']);
+  same([by.status, by.text.includes('"007"'), by.text.includes('"+1.50"')], [200, true, true], 'and can add a row, whose texts stay as they were typed', by.text);
   const keys = await make({ model: 'keys' });
   same([keys.status, /no key of one column that a page may show/.test(keys.json.error)], [422, true], 'no page whose rows are found by a secret');
 } finally { await keep.stop(); }

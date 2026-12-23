@@ -24,11 +24,19 @@ typedef struct {
     const void     *mask_with;
     bool            quiet;         /* no log line for a failing statement (tests that mean it to fail) */
     char            last_err[512];
+    int64_t         file[2], wal[2]; /* device and inode of what is open; the path may lead to something else by now */
+    bool            away;          /* it does: statements fail, since what they write would be in a file nobody finds */
     size_t          query_count; /* all that were logged; query_log keeps the last ones. Both under mu: other threads add to them */
 } LynDb;
 
 LynDb  *lyn_db_open(const char *path);
 void    lyn_db_close(LynDb *db);
+/* What stands at the path now: 0 the file that is open, 1 another one (a copy was put back), -1 none. seen: its size and time
+ * mixed, so that two looks tell whether it is still being written (may be NULL). */
+int     lyn_db_look(const LynDb *db, uint64_t *seen);
+/* Before each request, job and task, under the app's lock: while another file or none is there, statements fail and say so.
+ * lync serve and queue:work start again with the other file; when the same one is back, it goes on. */
+void    lyn_db_follow(LynDb *db);
 void    lyn_db_set_hook(LynDb *db, LynDbTableHook hook, void *ud);
 
 /* Parameterized Queries */
