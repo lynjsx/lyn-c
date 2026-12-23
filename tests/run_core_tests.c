@@ -198,6 +198,12 @@ static void test_permissions_in_memory(void) {
     CHECK(strcmp(lyn_obj_get_str(lyn_obj_get(lyn_obj_get(y, "roles"), "writer"), "description", ""), "Writes posts") == 0 && lyn_arr_len(lyn_obj_get(y, "audit")) > 10 && lyn_arr_len(lyn_obj_get(x, "audit")) > 10, "and who changed what");
     CHECK(none->u.o.len == 0, "Without any there is nothing");
     lyn_free(x); lyn_free(y); lyn_free(none);
+    /* A change that the database doesn't take isn't done, and says so */
+    CHECK(lyn_perms_deny_user(stored, "1", "x") && lyn_perms_assign_user_role(stored, "7", "writer"), "what is taken");
+    lyn_free(lyn_db_query(db, "PRAGMA query_only = 1", NULL));
+    CHECK(!lyn_perms_define_perm(stored, "x", "", "") && !lyn_perms_define_role(stored, "x", "") && !lyn_perms_grant_role(stored, "writer", "x") && !lyn_perms_deny_role(stored, "writer", "x") && !lyn_perms_revoke_role_perm(stored, "writer", "posts.*") &&
+          !lyn_perms_assign_user_role(stored, "8", "writer") && !lyn_perms_unassign_user_role(stored, "7", "writer") && !lyn_perms_grant_user(stored, "1", "x") && !lyn_perms_deny_user(stored, "8", "x") && !lyn_perms_revoke_user_perm(stored, "1", "x"), "and what isn't");
+    lyn_free(lyn_db_query(db, "PRAGMA query_only = 0", NULL));
     free(a); free(b);
     lyn_perms_free(stored); lyn_perms_free(kept);
     lyn_db_close(db);
@@ -584,6 +590,9 @@ static void test_values(void) {
     lyn_free(more);
     char why[120];
     CHECK(lyn_json_parse_ex(NULL, 0, 100, 5, why, sizeof(why)) == NULL && *why && lyn_json_parse_ex("[1, 2, 3]", 9, 5, 5, why, sizeof(why)) == NULL && strstr(why, "maximum size"), "Nothing, and too much");
+    LynVal *halves = lyn_json_parse("[\"\\ud800x\", \"\\udc00\\ud800\", \"\\ud83d\\ude00\"]", why, sizeof(why));
+    CHECK(strcmp(lyn_as_str(lyn_arr_get(halves, 0), ""), "\xEF\xBF\xBDx") == 0 && strcmp(lyn_as_str(lyn_arr_get(halves, 1), ""), "\xEF\xBF\xBD\xEF\xBF\xBD") == 0 && strcmp(lyn_as_str(lyn_arr_get(halves, 2), ""), "\xF0\x9F\x98\x80") == 0, "Half of a surrogate pair is no character: a text is always UTF-8");
+    lyn_free(halves);
 }
 
 static bool put_there(const char *path, const char *sql) { /* a copy, made elsewhere and moved over what is there */
