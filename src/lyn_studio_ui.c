@@ -420,7 +420,7 @@ static bool field_name(const char *s) {
         "delete", "function", "in", "let", "new", "null", "of", "this", "throw", "try", "undefined", "var", "with", "yield",
         "EOF", "NAN", "NULL", "INFINITY", "asm", "assert", "errno", "linux", "major", "minor", "stderr", "stdin", "stdout", "typeof", "unix", "arguments",
         "debugger", "eval", "export", "finally", "import", "instanceof", "super", "state", "context", "live", "list", "error", "err", "top", "values", "row", "e", "r", "atoll", "Page_title", "req_query", "Number", NULL};
-    static const char *const CALLED[] = {"lyn_", "db_", NULL}, *const OWN[] = {"_data", "_create", "_delete", NULL}; /* what the page calls */
+    static const char *const CALLED[] = {"lyn_", "db_", NULL}, *const OWN[] = {"_data", "_rows", "_whole", "_create", "_delete", NULL}; /* what the page calls */
     if (!ident(s)) return false;
     for (int i = 0; TAKEN[i]; i++) if (strcmp(TAKEN[i], s) == 0) return false;
     for (int i = 0; CALLED[i]; i++) if (strncmp(s, CALLED[i], strlen(CALLED[i])) == 0) return false;
@@ -531,7 +531,7 @@ static char *sql_in_c(const char *name) {
 typedef struct {
     char column[64]; /* in SQL */
     char as[16];     /* what the page calls it: id, or row_id when the table has another column of that name */
-    bool text;       /* else a whole number, which a page gets as text too: a browser rounds one past 2^53, and Delete would take another row */
+    bool text;       /* else a whole number */
 } CrudKey;
 
 #define P(...) lynbuf_appendf(&b, __VA_ARGS__)
@@ -548,25 +548,35 @@ static char *crud_source(const char *comp, const char *fn, const char *name, con
     char title[96], var[32][72], *table = sql_in_c(name), *idcol = sql_in_c(key->column), order[400];
     label_of(slug, title, sizeof(title));
     snprintf(order, sizeof(order), key->text ? "%s" : "%s DESC", idcol);
-    char *of_table = NULL; /* t.id is the number; id alone would be the text that the page gets */
-    { LynBuf o; lynbuf_init(&o); lynbuf_puts(&o, ""); if (!key->text) lynbuf_appendf(&o, "%s.", table); of_table = lynbuf_steal(&o); }
     for (int i = 0; i < nf; i++) snprintf(var[i], sizeof(var[i]), "%s%s", field_name(f[i].name) ? "" : "f_", f[i].name);
     LynBuf b, cells, cols;
     lynbuf_init(&b); lynbuf_init(&cells); lynbuf_init(&cols);
     crud_cells(&cells, key, f, nf);
-    lynbuf_appendf(&cols, key->text ? "%s" : "CAST(%s AS TEXT)", idcol);
-    if (!key->text || strcmp(idcol, key->as) != 0) lynbuf_appendf(&cols, " AS %s", key->as);
+    lynbuf_puts(&cols, idcol);
+    if (strcmp(idcol, key->as) != 0) lynbuf_appendf(&cols, " AS %s", key->as);
     for (int i = 0; i < nf; i++) { char *c = sql_in_c(f[i].name); lynbuf_appendf(&cols, ", %s", c); free(c); }
 
-    P("// @Namespace(\"app.pages\")\n#include \"lyn.h\"\n\n"
+    bool any_whole = false;
+    for (int i = 0; i < nf; i++) any_whole = any_whole || strcmp(f[i].type, "int") == 0;
+    P("// @Namespace(\"app.pages\")\n#include \"lyn.h\"\n%s\n"
       "// The rows of the table %s, a form that adds one and Delete on each row.\n"
-      "// Made by Lyn Studio's CRUD generator: it is the app's own file now, change it as you like.\n%s\n", slug, left_out);
+      "// Made by Lyn Studio's CRUD generator: it is the app's own file now, change it as you like.\n%s\n", any_whole ? "#include <errno.h>\n" : "", slug, left_out);
+    P("// Whole numbers past 2^53 go to the browser as text: as numbers it would round them, and Delete would take another row\n"
+      "static LynVal *%s_rows(LynVal *rows) {\n"
+      "    const int64_t MOST = 9007199254740991;\n"
+      "    for (size_t i = 0; i < lyn_arr_len(rows); i++) {\n"
+      "        LynVal *row = lyn_arr_get(rows, i);\n"
+      "        for (size_t k = 0; k < row->u.o.len; k++) {\n"
+      "            const char *name = row->u.o.entries[k].key;\n"
+      "            const LynVal *v = row->u.o.entries[k].val;\n"
+      "            if (v->type == LYN_INT && (v->u.i > MOST || v->u.i < -MOST)) lyn_obj_set_str(row, name, lyn_fmt(\"%%lld\", (long long)v->u.i));\n"
+      "        }\n    }\n    return rows;\n}\n\n", fn);
     if (virt) {
         P("static LynVal *%s_data(void) {\n"
           "    LynVal *out = lyn_obj();\n"
           "    lyn_obj_set_int(out, \"total\", lyn_obj_get_int(db_query_one(\"SELECT COUNT(*) AS n FROM %s\", NULL), \"n\", 0));\n"
-          "    lyn_obj_set(out, \"rows\", db_query(\"SELECT %s FROM %s ORDER BY %s%s LIMIT 5000\", NULL));\n"
-          "    return out;\n}\n\n", fn, table, cols.data, table, of_table, order);
+          "    lyn_obj_set(out, \"rows\", %s_rows(db_query(\"SELECT %s FROM %s ORDER BY %s LIMIT 5000\", NULL)));\n"
+          "    return out;\n}\n\n", fn, table, fn, cols.data, table, order);
     } else {
         P("static LynVal *%s_data(int64_t page) {\n"
           "    LynVal *out = lyn_obj();\n"
@@ -577,8 +587,8 @@ static char *crud_source(const char *comp, const char *fn, const char *name, con
           "    lyn_obj_set_int(out, \"total\", total);\n"
           "    lyn_obj_set_int(out, \"page\", page);\n"
           "    lyn_obj_set_int(out, \"last\", last);\n"
-          "    lyn_obj_set(out, \"rows\", db_query(\"SELECT %s FROM %s ORDER BY %s%s LIMIT 25 OFFSET ?\", lyn_arr1(lyn_int((page - 1) * 25))));\n"
-          "    return out;\n}\n\n", fn, table, cols.data, table, of_table, order);
+          "    lyn_obj_set(out, \"rows\", %s_rows(db_query(\"SELECT %s FROM %s ORDER BY %s LIMIT 25 OFFSET ?\", lyn_arr1(lyn_int((page - 1) * 25)))));\n"
+          "    return out;\n}\n\n", fn, table, fn, cols.data, table, order);
     }
     P("%sLynNode %s(void) {\n    Page_title(\"%s\");\n", auth ? "// @Auth\n" : "", comp, title);
     P(virt ? "    LynVal *list = state(%s_data());\n    LynVal *top = state(0);\n" : "    LynVal *list = state(%s_data(atoll(req_query(\"page\"))));\n", fn);
@@ -586,8 +596,9 @@ static char *crud_source(const char *comp, const char *fn, const char *name, con
     P("    LynVal *error = state(\"\");\n    return (\n        <section class=\"crud\">\n            <h1>%s <small>({list.total})</small></h1>\n"
       "            <form class=\"crud-form\" onSubmit={async (e) => {\n                e.preventDefault();\n                try {\n                    list = await %s_create(", title, fn);
     for (int i = 0; i < nf; i++) {
-        bool num = strcmp(f[i].type, "int") == 0 || strcmp(f[i].type, "float") == 0;
-        if (num && f[i].nullable) P("%s%s === \"\" ? null : Number(%s)", i ? ", " : "", var[i], var[i]);
+        bool num = strcmp(f[i].type, "float") == 0;
+        if (strcmp(f[i].type, "int") == 0) P("%s%s === \"\" ? %s : %s", i ? ", " : "", var[i], f[i].nullable ? "null" : "0", var[i]); /* as typed: a long one stays as it is */
+        else if (num && f[i].nullable) P("%s%s === \"\" ? null : Number(%s)", i ? ", " : "", var[i], var[i]);
         else P(num ? "%sNumber(%s)" : "%s%s", i ? ", " : "", var[i]);
     }
     P(");\n                   ");
@@ -611,14 +622,14 @@ static char *crud_source(const char *comp, const char *fn, const char *name, con
           "                <table>\n                    <thead><tr>%s<th></th></tr></thead>\n                    <tbody>\n"
           "                        <tr style={\"height:\" + Math.max(0, top - 10) * 36 + \"px\"}></tr>\n"
           "                        {list.rows.slice(Math.max(0, top - 10), top + 50).map((r) => (\n"
-          "                            <tr key={r.%s} style=\"height:36px\">%s<td><button type=\"button\" onClick={async () => { try { list = await %s_delete(r.%s); } catch (err) { error = err.message; } }}>Delete</button></td></tr>\n"
+          "                            <tr key={r.%s} style=\"height:36px\">%s<td><button type=\"button\" onClick={async () => { try { list = await %s_delete(r.%s); error = \"\"; } catch (err) { error = err.message; } }}>Delete</button></td></tr>\n"
           "                        ))}\n"
           "                        <tr style={\"height:\" + Math.max(0, list.rows.length - top - 50) * 36 + \"px\"}></tr>\n"
           "                    </tbody>\n                </table>\n            </div>\n", head.data, key->as, cells.data, fn, key->as);
     } else {
         P("            <table>\n                <thead><tr>%s<th></th></tr></thead>\n                <tbody>\n"
           "                    {list.rows.map((r) => (\n"
-          "                        <tr key={r.%s}>%s<td><button type=\"button\" onClick={async () => { try { list = await %s_delete(r.%s, list.page); } catch (err) { error = err.message; } }}>Delete</button></td></tr>\n"
+          "                        <tr key={r.%s}>%s<td><button type=\"button\" onClick={async () => { try { list = await %s_delete(r.%s, list.page); error = \"\"; } catch (err) { error = err.message; } }}>Delete</button></td></tr>\n"
           "                    ))}\n                </tbody>\n            </table>\n"
           "            <nav class=\"pager\">\n"
           "                {list.page > 1 ? <a href={\"?page=\" + (list.page - 1)}>Previous</a> : null}\n"
@@ -629,25 +640,32 @@ static char *crud_source(const char *comp, const char *fn, const char *name, con
     P("        </section>\n    );\n}\n\n");
 
     /* create */
+    if (any_whole) P("// A number, or what was typed for one\nstatic bool %s_whole(const LynVal *v) {\n    if (!v || v->type != LYN_STR) return v && v->type == LYN_INT;\n"
+                     "    char *end;\n    errno = 0;\n    strtoll(v->u.s.ptr, &end, 10);\n    return end != v->u.s.ptr && !*end && errno == 0;\n}\n\n", fn);
     P("%s// @RateLimit(60, 60)\nLynVal *%s_create(", guard, fn);
     for (int i = 0; i < nf; i++)
-        P("%s%s%s", i ? ", " : "", f[i].nullable && (strcmp(f[i].type, "int") == 0 || strcmp(f[i].type, "float") == 0) ? "const LynVal *" : strcmp(f[i].type, "int") == 0 ? "int64_t " : strcmp(f[i].type, "float") == 0 ? "double " : strcmp(f[i].type, "bool") == 0 ? "bool " : "const char *", var[i]);
+        P("%s%s%s", i ? ", " : "", strcmp(f[i].type, "int") == 0 || (f[i].nullable && strcmp(f[i].type, "float") == 0) ? "const LynVal *" : strcmp(f[i].type, "float") == 0 ? "double " : strcmp(f[i].type, "bool") == 0 ? "bool " : "const char *", var[i]);
     P(") {\n");
     if (strcmp(f[0].type, "string") == 0) { char label[96]; label_of(f[0].name, label, sizeof(label)); P("    if (!*%s) { lyn_throw(422, \"%s is required\"); return NULL; }\n", var[0], label); }
     for (int i = 0; i < nf; i++) {
         bool whole = strcmp(f[i].type, "int") == 0;
         char label[96];
-        if (!f[i].nullable || (!whole && strcmp(f[i].type, "float") != 0)) continue;
+        if (!whole && (!f[i].nullable || strcmp(f[i].type, "float") != 0)) continue;
         label_of(f[i].name, label, sizeof(label));
-        P("    if (%s && %s->type != LYN_NULL && %s->type != LYN_INT", var[i], var[i], var[i]);
-        if (!whole) P(" && %s->type != LYN_DOUBLE", var[i]);
+        P("    if (");
+        if (f[i].nullable) P("%s && %s->type != LYN_NULL && ", var[i], var[i]);
+        if (whole) P("!%s_whole(%s)", fn, var[i]);
+        else P("%s->type != LYN_INT && %s->type != LYN_DOUBLE", var[i], var[i]);
         P(") { lyn_throw(422, \"%s has to be a %snumber\"); return NULL; }\n", label, whole ? "whole " : "");
     }
     P("    LynVal *values = lyn_arr();\n");
     for (int i = 0; i < nf; i++)
-        if (f[i].nullable && (strcmp(f[i].type, "int") == 0 || strcmp(f[i].type, "float") == 0)) P("    lyn_arr_push(values, %s ? lyn_clone(%s) : lyn_null());\n", var[i], var[i]);
+        if (strcmp(f[i].type, "int") == 0) {
+            if (f[i].nullable) P("    lyn_arr_push(values, %s && %s->type != LYN_NULL ? lyn_int(lyn_to_int(%s)) : lyn_null());\n", var[i], var[i], var[i]);
+            else P("    lyn_arr_push(values, lyn_int(lyn_to_int(%s)));\n", var[i]);
+        } else if (f[i].nullable && strcmp(f[i].type, "float") == 0) P("    lyn_arr_push(values, %s ? lyn_clone(%s) : lyn_null());\n", var[i], var[i]);
         else if (f[i].nullable && strcmp(f[i].type, "string") == 0 && i) P("    lyn_arr_push(values, *%s ? lyn_str(%s) : lyn_null());\n", var[i], var[i]);
-        else P("    lyn_arr_push(values, %s(%s));\n", strcmp(f[i].type, "int") == 0 ? "lyn_int" : strcmp(f[i].type, "float") == 0 ? "lyn_double" : strcmp(f[i].type, "bool") == 0 ? "lyn_int" : "lyn_str", var[i]);
+        else P("    lyn_arr_push(values, %s(%s));\n", strcmp(f[i].type, "float") == 0 ? "lyn_double" : strcmp(f[i].type, "bool") == 0 ? "lyn_int" : "lyn_str", var[i]);
     P("    if (db_exec(\"INSERT INTO %s (", table);
     for (int i = 0; i < nf; i++) { char *c = sql_in_c(f[i].name); P("%s%s", i ? ", " : "", c); free(c); }
     P(") VALUES (");
@@ -655,11 +673,12 @@ static char *crud_source(const char *comp, const char *fn, const char *name, con
     P(")\", values) != 1) { lyn_throw(422, \"The row wasn't added\"); return NULL; }\n    return %s_data(%s);\n}\n\n", fn, virt ? "" : "1");
 
     /* delete */
-    P("%s// @RateLimit(60, 60)\nLynVal *%s_delete(const char *id%s) {\n"
-      "    if (db_exec(\"DELETE FROM %s WHERE %s = ?\", lyn_arr1(lyn_str(id))) < 0) { lyn_throw(409, \"The row wasn't deleted\"); return NULL; }\n    return %s_data(%s);\n}\n",
+    P("%s// @RateLimit(60, 60)\nLynVal *%s_delete(const LynVal *id%s) {\n"
+      "    int64_t gone = id && (id->type == LYN_INT || id->type == LYN_STR) ? db_exec(\"DELETE FROM %s WHERE %s = ?\", lyn_arr1(lyn_clone(id))) : 0;\n"
+      "    if (gone < 0) { lyn_throw(409, \"The row wasn't deleted\"); return NULL; }\n"
+      "    if (gone == 0) { lyn_throw(409, \"Nothing was deleted: the row isn't there any more, or the database keeps it\"); return NULL; }\n    return %s_data(%s);\n}\n",
       guard, fn, virt ? "" : ", int64_t page", table, idcol, fn, virt ? "" : "page");
     free(table);
-    free(of_table);
     free(idcol);
     lynbuf_free(&cells); lynbuf_free(&cols); lynbuf_free(&head);
     return lynbuf_steal(&b);

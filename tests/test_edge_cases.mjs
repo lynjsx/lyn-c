@@ -377,7 +377,7 @@ try {
   for (const url of ['/product', '/categories', '/order_items', '/order', '/codes', '/countries', '/we_ird_tab', '/script_b', '/n', '/entries', '/wides']) same((await ask(s, url)).status, 200, `${url} works`);
   same((await rpc(s, 'app.pages.order_create', ['</b>', 7])).json?.result?.rows?.map(r => [r.group, r.count]), [['</b>', 7], ['one', 5]], 'it adds to a table and column that are words of SQL');
   const codes = (await rpc(s, 'app.pages.codes_create', ['x2', 'Third'])).json.result.rows;
-  same([codes.map(r => [r.row_id, r.id]), (await rpc(s, 'app.pages.codes_delete', ['2', 1])).json.result.rows.map(r => r.label)], [[['3', 'x2'], ['2', 'x1'], ['1', 'x1']], ['Third', 'First']], 'Delete takes one row, also when two have the same id');
+  same([codes.map(r => [r.row_id, r.id]), (await rpc(s, 'app.pages.codes_delete', ['2', 1])).json.result.rows.map(r => r.label)], [[[3, 'x2'], [2, 'x1'], [1, 'x1']], ['Third', 'First']], 'Delete takes one row, also when two have the same id');
   same((await rpc(s, 'app.pages.countries_delete', ['NL'])).json?.result?.rows?.map(r => r.code), ['PH'], 'a key that is text');
   same((await ask(s, '/_lyn/studio/api/ui/export', { method: 'POST', headers: XS, body: '{"file":"web/order.lync"}' })).status, 200, 'its file can be exported');
 } finally { await s.stop(); }

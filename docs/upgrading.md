@@ -58,7 +58,8 @@ What is stricter, or answers differently:
   (`"\"hello\""`). Objects and lists arrive as before. A job whose data can't be read fails; it ran with something else before.
 - **Pages made by Studio's "Create CRUD"** now add and delete rows as well. They leave out secrets, as before, and columns that say
   who may do what (`role`, `is_admin`, `permissions`, ...). A page that you made until 0.3.1 (`ui/pages/users_table.lync`) goes on and
-  still lists those: make it again, and delete the old file.
+  still lists those: make it again, and delete the old file. Whole numbers past 2^53 go to the browser as text, since it would
+  round them; Delete and Add take a whole number as a number or as text, and say so when no row was deleted or added.
 - **A redirect's address** is percent-encoded where it has letters outside ASCII or blanks: `/café` goes out as `/caf%C3%A9`.
 - **Live values:** the number of an event is a time now, so that pages that stay open over a restart miss nothing. It isn't 1, 2, 3
   any more; code that reads `/_lyn/live` itself should only compare numbers.
