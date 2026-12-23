@@ -501,12 +501,19 @@ static void test_another_file(void) {
     lyn_db_follow(a);
     a->quiet = true;
     CHECK(lyn_db_exec(a, "INSERT INTO t VALUES ('lost')", NULL) < 0 && lyn_db_query_one(a, "SELECT * FROM t", NULL) == NULL, "The first one writes and reads nothing any more");
+    snprintf(x, sizeof(x), "%s-wal", f);
+    struct stat was, now;
+    CHECK(stat(x, &was) == 0, "The copy has a -wal of its own");
     lyn_db_close(a);
-    CHECK(lyn_db_exec(b, "INSERT INTO t VALUES ('to b, too')", NULL) == 1, "and takes nothing with it when it's closed");
+    CHECK(stat(x, &now) == 0 && now.st_ino == was.st_ino && lyn_db_exec(b, "INSERT INTO t VALUES ('to b, too')", NULL) == 1, "and the other takes nothing with it when it's closed");
     lyn_db_close(b);
     b = lyn_db_open(f);
     CHECK(row_is(lyn_db_query(b, "SELECT * FROM t", NULL), "[{\"n\":\"of b\"},{\"n\":\"to b\"},{\"n\":\"to b, too\"}]") && row_is(lyn_db_query_one(b, "PRAGMA integrity_check", NULL), "{\"integrity_check\":\"ok\"}"), "The copy is whole, with all that was added");
     lyn_db_close(b);
+    b = lyn_db_open(f);
+    CHECK(lyn_db_exec(b, "INSERT INTO t VALUES ('last')", NULL) == 1 && put_there(f, "CREATE TABLE t (n TEXT)"), "Another copy, and then the app ends");
+    lyn_db_close(b);
+    CHECK(stat(x, &now) != 0, "no -wal of the old one is left for whoever opens the copy, whatever program that is");
     static const char *const LEFT[] = {"", "-wal", "-shm", "-wal.old", "-lyn"};
     for (int i = 0; i < 5; i++) { snprintf(x, sizeof(x), "%s%s", f, LEFT[i]); unlink(x); }
     CHECK(rmdir(dir) == 0, "nothing else is left");

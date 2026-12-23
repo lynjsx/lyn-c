@@ -83,7 +83,7 @@ static void note_wal(const LynDb *db) {
     char full[4200], text[120];
     if (snprintf(full, sizeof(full), "%s-lyn", db->path) >= (int)sizeof(full)) return;
     int n = snprintf(text, sizeof(text), "%lld %lld %lld %lld\n", (long long)db->file[0], (long long)db->file[1], (long long)db->wal[0], (long long)db->wal[1]);
-    lyn_write_file_atomic(full, text, (size_t)n, 0600);
+    lyn_write_file_atomic(full, text, (size_t)n, 0644); /* no secret, and the server and a worker may run as two users */
 }
 
 /* The -wal and -shm of a file that isn't here any more go out of the way; changes that aren't in that file yet are kept */
