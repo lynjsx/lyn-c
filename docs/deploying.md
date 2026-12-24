@@ -91,7 +91,7 @@ cd /srv/shop && git pull && lync check . && lync migrate . && sudo systemctl res
 In production changed files don't restart the app.
 
 An app that moves to the [standard layout](project-structure.md) has its database and `storage/` moved on the server as well: see
-[Changes for existing apps](upgrading.md#after-031).
+[Changes for existing apps](upgrading.md#040).
 
 ## Copies
 
