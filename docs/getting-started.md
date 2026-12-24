@@ -23,15 +23,18 @@ file and needs nothing else from this folder.
 
 | | |
 |---|---|
-| `lyn.json` | name, `database` (a file, or `:memory:`), `port`, `auth.table` |
+| `lyn.json` | name, folders, `database` (a file, or `:memory:`), `port`, `auth.table` |
 | `.env` | secrets and settings, see [Security](security.md) |
 | `public/` | files served as they are |
+| `database/` | the database, and `migrations/` |
 | `ui/pages/index.lync` | `/` |
 | `ui/pages/about.lync` | `/about` |
 | `ui/pages/layout.lync` | goes around every page, which stands at `{children}` |
 | `ui/pages/notfound.lync` | the 404 page |
 | `ui/**/*.lync` | components and server functions |
-| `bootstrap.c`, `src/**/*.c`, `*.h` | ordinary C, compiled with the app |
+| `app/boot.c`, `app/**/*.c`, `*.h` | ordinary C, compiled with the app; `lyn_app_bootstrap` runs at the start |
+
+Every Lyn port has this layout: see [Project structure](project-structure.md).
 
 ## A page with data
 

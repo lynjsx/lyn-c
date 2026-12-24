@@ -1,9 +1,9 @@
 # Database
 
-SQLite. `lyn.json` names the file:
+SQLite. `lyn.json` names the file, which is made at the first start:
 
 ```json
-{ "name": "Tea shop", "database": "data/shop.sqlite" }
+{ "name": "Tea shop", "database": "database/app.sqlite" }
 ```
 
 `":memory:"` keeps everything in memory until the server stops.
@@ -24,7 +24,7 @@ void tea_tables(void) {
 }
 ```
 
-In `bootstrap.c` the function is `void lyn_app_bootstrap(LynApp *app)`, without `@Init`.
+In `app/boot.c` the function is `void lyn_app_bootstrap(LynApp *app)`, without `@Init`.
 
 ## Rows on a page
 
@@ -66,6 +66,8 @@ LynVal *api_cheap(void) {
 | `db_last_id()` | the `id` of the last `INSERT` |
 | `db_begin()`, `db_commit()`, `db_rollback()` | a transaction |
 
+The line in the log has the statement. Where it names a password or another secret, the texts in it are left out.
+
 ## Row by row in C
 
 ```c
@@ -102,10 +104,10 @@ A transaction that is still open when the request ends is rolled back, and the l
 
 ## Changing a table later
 
-Files in `migrations/`, in the order of their names. What stands below `-- down` undoes it:
+Files in `database/migrations/`, in the order of their names. What stands below `-- down` undoes it:
 
 ```sql
--- migrations/001_origin.sql
+-- database/migrations/001_origin.sql
 ALTER TABLE teas ADD COLUMN origin TEXT DEFAULT '';
 -- down
 ALTER TABLE teas DROP COLUMN origin;

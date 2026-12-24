@@ -90,11 +90,11 @@ LynNode Door(void) { return <button onClick={() => { enter(); }}>in</button>; }
 // @Init
 void roles(LynApp *app) { (void)app; lyn_perms_define_role(app->perms, "admin", "Admin"); lyn_perms_grant_role(app->perms, "admin", "secrets.see"); lyn_perms_assign_user_role(app->perms, "1", "admin"); }
 `,
-}, { database: 'data/app.sqlite' });
+}, { database: 'database/app.sqlite' });
 
 let s, browser;
 try {
-  [s, browser] = await Promise.all([serve(dir, PORT), chrome(PORT + 5)]);
+  [s, browser] = await Promise.all([serve(dir, PORT), chrome(PORT + 5, 'jsdom')]);
   const r = await ask(s, '/_lyn/rpc', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Lyn-Rpc': '1' }, body: '{"fn":"enter","args":[]}' });
   same(r.status, 200, 'the admin signs in');
   for (const n of names) {

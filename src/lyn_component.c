@@ -1018,6 +1018,14 @@ static void take_fl(Nd *n, const Nd *x) { if (x) { n->fl |= x->fl; n->loc |= x->
 
 static bool callable(const LynDecl *d) { return d->kind == D_FN && d->guarded; }
 
+/* The browser code of cx's component calls d; Studio shows who calls what */
+static void called_from(const Cx *cx, LynDecl *d) {
+    d->called = true;
+    if (!d->callers) d->callers = lyn_arr();
+    for (size_t i = 0; i < lyn_arr_len(d->callers); i++) if (strcmp(lyn_as_str(lyn_arr_get(d->callers, i), ""), cx->decl->qname) == 0) return;
+    lyn_arr_push(d->callers, lyn_str(cx->decl->qname));
+}
+
 /* A call by browser code of a function that runs on the server */
 static bool server_call(Res *r, Nd *n, const char *name, bool awaited) {
     Cx *cx = r->cx;
@@ -1026,7 +1034,7 @@ static bool server_call(Res *r, Nd *n, const char *name, bool awaited) {
         const LynProto *p = lyn_find_proto(cx->m->pr, name);
         if (!p) return false;
         if (p->sdk) err(cx, n->s, "CALL", "%s() runs on the server only. Call it in a function of your own, with // @Public, // @Auth or // @Permission(\"...\") above it", name);
-        else err(cx, n->s, "CALL", "%s() runs on the server. To call it from here, put it in a .lync file and say above it who may: // @Public (everybody), // @Auth (who is signed in) or // @Permission(\"...\")", name);
+        else err(cx, n->s, "CALL", "%s() runs on the server. To call it from here, put it in a source file of Lyn and say above it who may: // @Public (everybody), // @Auth (who is signed in) or // @Permission(\"...\")", name);
         return true;
     }
     if (!callable(d)) {
@@ -1040,7 +1048,7 @@ static bool server_call(Res *r, Nd *n, const char *name, bool awaited) {
     bool spread_ = false;
     for (int i = 0; i < n->n; i++) spread_ = spread_ || n->v[i]->k == N_SPREAD;
     if (!raw && !spread_ && n->n != take) err(cx, n->s, "CALL", "%s takes %d value%s, and here %s %d", name, take, take == 1 ? "" : "s", n->n == 1 ? "is" : "are", n->n);
-    d->called = true;
+    called_from(cx, d);
     n->str = d->wire;
     n->fl |= F_AWAIT;
     if (cx->reg) cx->reg->server = true; else cx->hserver = true;
@@ -2093,6 +2101,8 @@ static void draw_element(Cx *cx, Nd *n, bool places) {
     } else {
         const char *from = NULL, *want = NULL;
         if (select && value) { OUT("{"); want = val(cx, value); from = tmp(cx); OUT("size_t %s=%s->len;", from, cx->buf); }
+        const Nd *first = !area || !n->n ? NULL : n->v[0]->k == N_HOLE ? n->v[0]->a : n->v[0];
+        if (first && first->str && *first->str == '\n') text_out(cx, "\n"); /* the parser drops one */
         for (int i = 0; i < n->n; i++) draw(cx, n->v[i], places);
         if (from) OUT("lyn_draw_select(%s,%s,%s);}", cx->buf, from, want);
     }
@@ -2297,6 +2307,7 @@ static void put_value(Cx *cx, Stmt *x, Flow *fl) {
 static bool is_nothing(const Nd *x) { return x->k == N_NULL || (x->k == N_SERVER && strncmp(x->str, "lyn_empty", 9) == 0); }
 
 static void open_reg(Cx *cx, Reg *g) { memset(g, 0, sizeof(*g)); g->ctx = lyn_obj(); lynbuf_init(&g->texts); lynbuf_init(&g->attrs); lynbuf_init(&g->events); lynbuf_init(&g->blocks); cx->reg = g; }
+static void drop_reg(Cx *cx, Reg *g) { lyn_free(g->ctx); lynbuf_free(&g->texts); lynbuf_free(&g->attrs); lynbuf_free(&g->events); lynbuf_free(&g->blocks); cx->reg = NULL; }
 
 static const char *ctx_names(Cx *cx, const LynVal *c) {
     LynBuf b; lynbuf_init(&b);
@@ -2335,7 +2346,7 @@ static void close_reg(Cx *cx, Reg *g, const char *name) {
         cx->live = cx->live || g->is_live || cx->hlive;
     }
     lynbuf_free(&pg);
-    lynbuf_free(&g->texts); lynbuf_free(&g->attrs); lynbuf_free(&g->events); lynbuf_free(&g->blocks);
+    drop_reg(cx, g);
 }
 
 static void fn_caps(Cx *cx, const Scope *sc) {
@@ -2358,7 +2369,7 @@ static void give(Cx *cx, Nd *x, Stmt *st, Flow *fl, const char *text) {
         if (x) {
             Res r = {cx, st->sc, false, false};
             res(&r, x);
-            if (cx->failed) return;
+            if (cx->failed) { drop_reg(cx, &g); return; }
             fn_caps(cx, st->sc);
             OUT("{");
             cap(cx, x, "*", "0");
@@ -2377,7 +2388,7 @@ static void give(Cx *cx, Nd *x, Stmt *st, Flow *fl, const char *text) {
         OUT("if(%s)__over=1;", on);
         if (fl->reach) OUT("%s=0;", fl->reach);
         lynbuf_appendf(cx->d, "$d.$r=%d;return $d;\n", id);
-        cx->reg = NULL;
+        drop_reg(cx, &g);
         return;
     }
     if (text) { line(cx, st ? st->s : 0); OUT("return lyn_rt_html(__rt,%s);", text); lynbuf_puts(cx->d, "return $d;\n"); return; }
@@ -2385,7 +2396,7 @@ static void give(Cx *cx, Nd *x, Stmt *st, Flow *fl, const char *text) {
     open_reg(cx, &g);
     Res r = {cx, st->sc, false, false};
     res(&r, x);
-    if (cx->failed) return;
+    if (cx->failed) { drop_reg(cx, &g); return; }
     int id = ++cx->nret;
     const char *name = id == 1 ? cx->decl->qname : fm(cx, "%s~%d", cx->decl->qname, id);
     bool wrap = x->k != N_JSX || isupper((unsigned char)x->str[0]);
@@ -2400,7 +2411,6 @@ static void give(Cx *cx, Nd *x, Stmt *st, Flow *fl, const char *text) {
     for (size_t i = 0; i < cx->hctx->u.o.len; i++) lyn_obj_set(g.ctx, cx->hctx->u.o.entries[i].key, lyn_clone(cx->hctx->u.o.entries[i].val));
     OUT("return lyn_rt_finish(__rt,\"%s\",\"%s\");", name, ctx_names(cx, g.ctx));
     close_reg(cx, &g, name);
-    cx->reg = NULL;
     lynbuf_puts(cx->d, "return $d;\n");
 }
 
@@ -2510,7 +2520,7 @@ static void emit_hook(Cx *cx, Stmt *x) {
             LynDecl *d = lyn_find_decl(cx->m, k->str, false, a[2][0], true);
             if (!d && !cx->m->pr->alone) { err(cx, a[2][0], "NAME", "There is no function %s", k->str); return; }
             if (d && !callable(d)) { err(cx, a[2][0], "CALL", "%s can't be called from the browser. Above it, say who may: // @Public (everybody), // @Auth (who is signed in) or // @Permission(\"...\")", k->str); return; }
-            if (d) d->called = true;
+            if (d) called_from(cx, d);
             wire = cq(cx, d ? d->wire : k->str);
         }
         OUT("LynVal *%s=lyn_rt_live(__rt,\"%s\",%s,LYN_V(%s),%s,%s);", v->name, v->js, t[0], first, wire, n > 3 ? t[3] : "NULL");
@@ -2765,7 +2775,6 @@ bool lyn_compile_component(LynModule *m, LynDecl *d, LynCompOut *out) {
             const char *name = fm(cx, "%s~r", d->qname);
             OUT("return lyn_rt_finish_root(__rt,\"%s\",\"%s\");", name, ctx_names(cx, cx->hctx));
             close_reg(cx, &g, name);
-            cx->reg = NULL;
         } else if (!ends_by_return(body)) OUT("lyn_rt_drop(__rt);return lyn_strdup(\"\");");
         OUT("}\n");
     }

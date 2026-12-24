@@ -1,12 +1,27 @@
+#define _GNU_SOURCE
+#define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "lyn.h"
+#include "lyn_activity.h"
 #include "lyn_cron.h"
+#include "lyn_http.h"
+#include "lyn_sandbox.h"
 #include <assert.h>
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <math.h>
+#include <netinet/in.h>
+#include <signal.h>
+#include <sqlite3.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static int g_pass = 0;
@@ -15,7 +30,630 @@ static int g_pass = 0;
     g_pass++; \
 } while (0)
 
+/* Which of these files a process reads that is confined to dir, as the compiler cxx or (NULL) as a demo that runs; one bit each, -1: it wasn't confined */
+static int reads_when_confined(const char *dir, const char *cxx, const char *const *files, int n) {
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid == 0) {
+        char why[200] = "";
+        int got = 0;
+        if (!(cxx ? lyn_sandbox_compiler(dir, cxx, why, sizeof(why)) : lyn_sandbox(dir, why, sizeof(why)))) _exit(*why ? 255 : 254);
+        for (int i = 0; i < n; i++) if (access(files[i], F_OK) == 0) { FILE *f = fopen(files[i], "r"); if (f && fgetc(f) == 'x') got |= 1 << i; if (f) fclose(f); }
+        _exit(got);
+    }
+    int st = 0;
+    if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st)) return -2;
+    return WEXITSTATUS(st) == 255 ? -1 : WEXITSTATUS(st);
+}
+
+static void note_table(const char *table, bool is_write, void *ud) { if (is_write) lyn_arr_push(ud, lyn_str(table)); }
+
+static bool masks(const LynEnv *env, const char *text, const char *want) {
+    char *got = lyn_mask_message(env, text);
+    bool same = strcmp(got, want) == 0;
+    if (!same) fprintf(stderr, "  \"%s\"\n  is \"%s\"\n", text, got);
+    free(got);
+    return same;
+}
+
+/* Sends a mail through a relay that is a process of its own, and says to whom the relay was told to send it ("" = nothing arrived) */
+static char *handed_to(const char *to) {
+    int said[2], one = 1, at = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in here = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t len = sizeof(here);
+    setsockopt(at, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    if (at < 0 || bind(at, (struct sockaddr *)&here, len) != 0 || listen(at, 1) != 0 || getsockname(at, (struct sockaddr *)&here, &len) != 0 || pipe(said) != 0) return lyn_strdup("no relay");
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(said[0]);
+        alarm(20);
+        int c = accept(at, NULL, NULL);
+        FILE *in = fdopen(c, "r");
+        char line[2000];
+        bool data = false;
+        (void)!write(c, "220 a\r\n", 7);
+        while (fgets(line, sizeof(line), in)) {
+            if (data) { data = strcmp(line, ".\r\n") != 0; if (data) continue; }
+            if (strncmp(line, "RCPT TO:", 8) == 0) (void)!write(said[1], line + 8, strcspn(line + 8, "\r\n"));
+            if (strncmp(line, "DATA", 4) == 0) { data = true; (void)!write(c, "354 b\r\n", 7); } else (void)!write(c, "250 c\r\n", 7);
+        }
+        _exit(0);
+    }
+    close(at);
+    close(said[1]);
+    LynMailer m;
+    lyn_mailer_init_smtp(&m, "127.0.0.1", ntohs(here.sin_port));
+    bool sent = lyn_mailer_send(&m, "shop@shop.test", to, "Tea", "It is ready", false);
+    lyn_mailer_free(&m);
+    if (!sent) kill(pid, SIGKILL); /* it may still wait for somebody */
+    char got[600] = "";
+    ssize_t n = read(said[0], got, sizeof(got) - 1);
+    got[n > 0 ? n : 0] = '\0';
+    close(said[0]);
+    waitpid(pid, NULL, 0);
+    return lyn_strdup(got);
+}
+
+/* What an upload is called whose browser says this name */
+static char *upload_name(const char *said) {
+    char body[600], err[200] = "";
+    snprintf(body, sizeof(body), "--x\r\nContent-Disposition: form-data; name=\"f\"; filename=\"%s\"\r\n\r\ntea\r\n--x--\r\n", said);
+    LynVal *v = lyn_parse_multipart("multipart/form-data; boundary=x", body, strlen(body), err, sizeof(err));
+    char *name = lyn_strdup(lyn_obj_get_str(lyn_arr_get(lyn_obj_get(v, "files"), 0), "filename", err));
+    lyn_free(v);
+    return name;
+}
+
+static bool url_is(const char *url, const char *want) {
+    char *got = lyn_mask_url(url);
+    bool same = strcmp(got, want) == 0;
+    if (!same) fprintf(stderr, "  \"%s\"\n  is \"%s\"\n", url, got);
+    free(got);
+    return same;
+}
+
+/* The first minute that matches, looked for one by one */
+static int64_t next_by_minute(const char *expr, int64_t now, int days) {
+    for (int64_t m = (now / 60 + 1) * 60; m < now + days * (int64_t)86400; m += 60) {
+        time_t tt = (time_t)m;
+        struct tm t;
+        localtime_r(&tt, &t);
+        if (lyn_cron_matches(expr, &t)) return m;
+    }
+    return 0;
+}
+
+/* An answer of Studio's Activity actions; free it */
+static LynVal *activity(LynApp *app, const char *action, const char *id, int *status) {
+    LynReqCtx rc;
+    LynHttpResponse resp;
+    LynVal *req = lyn_obj(), *q = lyn_obj();
+    memset(&rc, 0, sizeof(rc));
+    lyn_obj_set_str(q, "id", id);
+    lyn_obj_set(req, "query", q);
+    rc.app = app;
+    rc.req = req;
+    lyn_http_resp_init(&resp);
+    lyn_studio_activity(app, &rc, action, &resp);
+    LynVal *v = lyn_json_parse(resp.body, NULL, 0);
+    *status = resp.status;
+    lyn_http_resp_free(&resp);
+    lyn_free(req);
+    return v;
+}
+
+/* The same roles and permissions, kept in tables and in memory, give the same answers */
+static char *answers(LynPermissions *p) {
+    LynBuf b;
+    lynbuf_init(&b);
+    lyn_perms_define_perm(p, "posts.edit", "posts", "Changes a post");
+    lyn_perms_define_perm(p, "posts.drop", "posts", "");
+    lyn_perms_define_role(p, "writer", "Writes");
+    lyn_perms_define_role(p, "writer", "Writes posts"); /* again: no second one */
+    lyn_perms_grant_role(p, "writer", "posts.*");
+    lyn_perms_grant_role(p, "helper", "posts.edit"); /* a role nobody defined */
+    lyn_perms_grant_role(p, "helper", "posts.edit");
+    lyn_perms_assign_user_role(p, "1", "writer");
+    lyn_perms_assign_user_role(p, "1", "writer");
+    lyn_perms_assign_user_role(p, "2", "helper");
+    lyn_perms_grant_user(p, "3", "posts.drop");
+    static const char *const ASK[] = {"posts.edit", "posts.drop", "posts.drop|posts.edit", " posts.edit | ", "other", "|", ""};
+    static const char *const WHO[] = {"1", "2", "3", "4", ""};
+    for (int step = 0; step < 6; step++) {
+        if (step == 1) lyn_perms_deny_role(p, "writer", "posts.drop");
+        if (step == 2) { lyn_perms_deny_user(p, "2", "posts.edit"); lyn_perms_deny_user(p, "3", "posts.drop"); }
+        if (step == 3) { lyn_perms_revoke_role_perm(p, "writer", "posts.drop"); lyn_perms_revoke_user_perm(p, "2", "posts.edit"); lyn_perms_grant_user(p, "3", "posts.*"); }
+        if (step == 4) { lyn_perms_grant_role(p, "writer", "posts.drop"); lyn_perms_unassign_user_role(p, "2", "helper"); lyn_perms_unassign_user_role(p, "4", "helper"); lyn_perms_revoke_user_perm(p, "4", "x"); }
+        if (step == 5) { lyn_perms_unassign_user_role(p, "1", "writer"); lyn_perms_revoke_role_perm(p, "nobody", "x"); lyn_perms_deny_user(p, "3", "posts.edit"); }
+        for (int w = 0; w < 5; w++) {
+            for (int a = 0; a < 7; a++) {
+                LynVal *r = lyn_perms_inspect(p, WHO[w], ASK[a]);
+                lynbuf_appendf(&b, "%d %s \"%s\" %d %s %zu\n", step, WHO[w], ASK[a], lyn_obj_get_bool(r, "allowed", false), lyn_obj_get_str(r, "reason", ""), lyn_arr_len(lyn_obj_get(r, "trace")));
+                lyn_free(r);
+            }
+            LynVal *set = lyn_perms_effective_set(p, WHO[w]);
+            lynbuf_appendf(&b, "%s has", WHO[w]);
+            for (int has = 0; has < 2; has++) for (size_t i = 0; i < lyn_arr_len(set); i++) { /* (in either order) */
+                const char *name = lyn_as_str(lyn_arr_get(set, i), "");
+                if (strcmp(name, has ? "posts.drop" : "posts.edit") == 0) lynbuf_appendf(&b, " %s", name);
+            }
+            lynbuf_puts(&b, "\n");
+            lyn_free(set);
+        }
+    }
+    return lynbuf_steal(&b);
+}
+
+static void test_permissions_in_memory(void) {
+    LynDb *db = lyn_db_open(":memory:");
+    LynPermissions *stored = lyn_perms_create(db), *kept = lyn_perms_create(NULL);
+    char *a = answers(stored), *b = answers(kept);
+    if (strcmp(a, b) != 0) fprintf(stderr, "in tables:\n%s\nin memory:\n%s\n", a, b);
+    CHECK(strcmp(a, b) == 0, "Permissions in tables and in memory answer the same");
+    CHECK(strstr(a, "0 1 \"posts.drop\" 1 ") && strstr(a, "1 1 \"posts.drop\" 0 DENY") && strstr(a, "2 2 \"posts.edit\" 0 DENY") && strstr(a, "3 2 \"posts.edit\" 1 ") && strstr(a, "4 2 \"posts.edit\" 0 DEFAULT_DENY") && strstr(a, "3 3 \"posts.drop\" 0 DENY") && strstr(a, "5 3 \"posts.edit\" 0 DENY") && strstr(a, "5 1 \"posts.edit\" 0 "), "and what the rules say: a denial wins, what is taken back is gone");
+    CHECK(strstr(a, "0 4 \"posts.edit\" 0 ") && strstr(a, "0  \"posts.edit\" 0 unauthenticated") && strstr(a, "0 1 \"\" 0 unauthenticated") && !strstr(a, "\"|\" 1"), "Nobody, and no permission");
+    LynVal *x = lyn_perms_snapshot(stored), *y = lyn_perms_snapshot(kept), *none = lyn_perms_snapshot(NULL);
+    CHECK(lyn_arr_len(lyn_obj_get(x, "roles")) == 2 && lyn_obj_has(lyn_obj_get(y, "roles"), "writer") && lyn_obj_has(lyn_obj_get(y, "roles"), "helper"), "Both list the roles");
+    CHECK(strcmp(lyn_obj_get_str(lyn_obj_get(lyn_obj_get(y, "roles"), "writer"), "description", ""), "Writes posts") == 0 && lyn_arr_len(lyn_obj_get(y, "audit")) > 10 && lyn_arr_len(lyn_obj_get(x, "audit")) > 10, "and who changed what");
+    CHECK(none->u.o.len == 0, "Without any there is nothing");
+    lyn_free(x); lyn_free(y); lyn_free(none);
+    /* A change that the database doesn't take isn't done, and says so */
+    CHECK(lyn_perms_deny_user(stored, "1", "x") && lyn_perms_assign_user_role(stored, "7", "writer"), "what is taken");
+    lyn_free(lyn_db_query(db, "PRAGMA query_only = 1", NULL));
+    CHECK(!lyn_perms_define_perm(stored, "x", "", "") && !lyn_perms_define_role(stored, "x", "") && !lyn_perms_grant_role(stored, "writer", "x") && !lyn_perms_deny_role(stored, "writer", "x") && !lyn_perms_revoke_role_perm(stored, "writer", "posts.*") &&
+          !lyn_perms_assign_user_role(stored, "8", "writer") && !lyn_perms_unassign_user_role(stored, "7", "writer") && !lyn_perms_grant_user(stored, "1", "x") && !lyn_perms_deny_user(stored, "8", "x") && !lyn_perms_revoke_user_perm(stored, "1", "x"), "and what isn't");
+    lyn_free(lyn_db_query(db, "PRAGMA query_only = 0", NULL));
+    free(a); free(b);
+    lyn_perms_free(stored); lyn_perms_free(kept);
+    lyn_db_close(db);
+}
+
+static bool token_says(const char *token, const char *typ, const char *list, const char *want) {
+    char why[200] = "";
+    LynVal *c = lyn_token_verify("0123456789abcdef0123456789abcdef", token, typ, NULL, list, why, sizeof(why));
+    bool ok = (c == NULL) == (*want != 0) && strcmp(why, want) == 0;
+    if (!ok) fprintf(stderr, "  \"%s\", not \"%s\"\n", why, want);
+    lyn_free(c);
+    return ok;
+}
+
+/* A token with claims that lyn_token_sign wouldn't write, as one that was over long ago */
+static char *signed_by_hand(const char *claims) {
+    const char *key = "0123456789abcdef0123456789abcdef", *head = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
+    char *h = lyn_b64_encode((const uint8_t *)head, strlen(head), true), *c = lyn_b64_encode((const uint8_t *)claims, strlen(claims), true);
+    LynBuf b;
+    lynbuf_init(&b);
+    lynbuf_appendf(&b, "%s.%s", h, c);
+    uint8_t mac[32];
+    lyn_hmac_sha256((const uint8_t *)key, strlen(key), (const uint8_t *)b.data, b.len, mac);
+    char *m = lyn_b64_encode(mac, 32, true);
+    lynbuf_appendf(&b, ".%s", m);
+    free(h); free(c); free(m);
+    return lynbuf_steal(&b);
+}
+
+static void test_tokens_taken_back(void) {
+    char dir[] = "build/tokens-XXXXXX", list[80];
+    CHECK(mkdtemp(dir) != NULL, "a folder for the list");
+    snprintf(list, sizeof(list), "%s/revoked.json", dir);
+    LynVal *claims = lyn_obj();
+    lyn_obj_set_str(claims, "jti", "one");
+    char *one = lyn_token_sign("0123456789abcdef0123456789abcdef", "access", "api", claims, 60);
+    lyn_obj_set_str(claims, "jti", "two");
+    char *two = lyn_token_sign("0123456789abcdef0123456789abcdef", "access", "api", claims, 60);
+    char *old = signed_by_hand("{\"typ\":\"access\",\"aud\":\"api\",\"jti\":\"old\",\"exp\":1000000000}");
+    lyn_free(claims);
+    CHECK(token_says(one, "access", list, "") && token_says(one, "refresh", list, "invalid token typ") && token_says(old, "access", list, "token expired") && token_says(NULL, "access", list, "missing token"), "No list yet: what the token says counts");
+    CHECK(lyn_token_revoke(list, "one", 0) && !lyn_token_revoke(list, "", 0) && !lyn_token_revoke(NULL, "one", 0), "One is taken back");
+    CHECK(token_says(one, "access", list, "token revoked") && token_says(two, "access", list, "") && !lyn_token_is_revoked(list, "") && !lyn_token_is_revoked(NULL, "one"), "that one only");
+    CHECK(lyn_token_revoke(list, "past", 5) && lyn_token_revoke(list, "two", (int64_t)time(NULL) + 60), "another, and one that is over by itself");
+    CHECK(token_says(one, "access", list, "token revoked") && token_says(two, "access", list, "token revoked"), "both stay taken back");
+    char *all = lyn_read_file_alloc(list, NULL);
+    CHECK(all && !strstr(all, "past"), "what is over isn't kept");
+    static const char *const DAMAGED[] = {"", "{\"one\": 17", "[]", "null"};
+    for (int i = 0; i < 4; i++) {
+        CHECK(lyn_write_file_atomic(list, DAMAGED[i], strlen(DAMAGED[i]), 0600), "damaged");
+        CHECK(token_says(two, "access", list, "token revoked") && !lyn_token_revoke(list, "three", 0), "A list that can't be read lets nobody in, and isn't replaced by one that would");
+        char *now = lyn_read_file_alloc(list, NULL);
+        CHECK(now && strcmp(now, DAMAGED[i]) == 0, "it is as it was");
+        free(now);
+    }
+    CHECK(token_says(two, "access", dir, "token revoked") && !lyn_token_revoke(dir, "three", 0), "nor one that isn't a file");
+    free(all); free(one); free(two); free(old);
+    unlink(list);
+    CHECK(rmdir(dir) == 0, "nothing of it is left");
+}
+
+static void test_session_cleared(void) {
+    LynSession s;
+    LynDb *db = lyn_db_open(":memory:");
+    lyn_session_ensure_schema(db);
+    lyn_session_init(&s, "lyn_session", "0123456789abcdef0123456789abcdef", true);
+    lyn_session_use_store(&s, db);
+    lyn_session_set(&s, "cart", lyn_str("two teas"));
+    lyn_session_set(&s, "_user", lyn_json_parse("{\"id\": 7}", NULL, 0));
+    char *was = lyn_strdup(lyn_session_id(&s)), *cookie = lyn_session_cookie_header(&s), *gone = lyn_session_clear_cookie_header(&s);
+    CHECK(*was && strstr(cookie, "; Secure") && strstr(gone, "lyn_session=;") && strstr(gone, "Max-Age=0") && strstr(gone, "; Secure"), "The cookie, and the one that takes it away");
+    lyn_session_clear(&s);
+    CHECK(lyn_session_get(&s, "cart") == NULL && s.dirty && strcmp(was, lyn_session_id(&s)) != 0, "A cleared session is empty, with another id");
+    char value[600];
+    snprintf(value, sizeof(value), "%.*s", (int)strcspn(cookie + 12, ";"), cookie + 12);
+    CHECK(!lyn_session_load(&s, value), "and the old cookie is worth nothing");
+    free(cookie);
+    lyn_session_set(&s, "_user", lyn_json_parse("{\"id\": 7}", NULL, 0));
+    cookie = lyn_session_cookie_header(&s);
+    snprintf(value, sizeof(value), "%.*s", (int)strcspn(cookie + 12, ";"), cookie + 12);
+    CHECK(lyn_session_load(&s, value), "one that is there");
+    lyn_session_end_all(db, "");
+    lyn_session_end_all(db, "8");
+    CHECK(lyn_session_load(&s, value), "goes on when others are signed out");
+    lyn_session_end_all(db, "7");
+    CHECK(!lyn_session_load(&s, value), "and ends with all of that account");
+    free(was); free(cookie); free(gone);
+    lyn_session_free(&s);
+    lyn_db_close(db);
+}
+
+static void test_page(void) {
+    LynPage p;
+    lyn_page_init(&p);
+    lyn_page_add_stylesheet(&p, "/a.css"); lyn_page_add_stylesheet(&p, "/b.css"); lyn_page_add_stylesheet(&p, "/a.css"); lyn_page_add_stylesheet(&p, "");
+    lyn_page_add_script(&p, "/a.js"); lyn_page_add_script(&p, "/b.js"); lyn_page_add_script(&p, "/a.js"); lyn_page_add_script(&p, NULL);
+    CHECK(lyn_arr_len(p.stylesheets) == 2 && lyn_arr_len(p.scripts) == 2, "A file that a page asks for twice is loaded once");
+    lyn_page_add_cookie(&p, "a=1"); lyn_page_add_cookie(&p, "b=2\r\nX-Other: 1"); lyn_page_add_cookie(&p, NULL);
+    CHECK(lyn_arr_len(p.set_cookies) == 1 && !lyn_page_set_header(&p, "X-A", "1\n2") && !lyn_page_set_header(&p, "X-A", NULL) && lyn_page_set_header(&p, "X-A", "1"), "No line break gets into a header");
+    CHECK(!lyn_page_redirect(&p, "https://elsewhere.test/", 302, false) && !lyn_page_redirect(&p, "", 302, false) && p.redirect_url == NULL, "nor a redirect to elsewhere");
+    CHECK(lyn_page_redirect(&p, "/in", 200, false) && p.status == 302 && lyn_page_redirect(&p, "https://elsewhere.test/", 303, true) && p.status == 303, "unless it is meant");
+    lyn_page_not_found(&p);
+    CHECK(p.not_found && p.status == 404, "Not found");
+    lyn_page_set_raw(&p, 200, "text/csv", "a\0b", 3); lyn_page_set_raw(&p, 201, NULL, NULL, 0);
+    CHECK(p.is_raw && p.status == 201 && p.raw_body_len == 0 && !*p.raw_body && strcmp(p.raw_ctype, "application/octet-stream") == 0, "The last answer counts");
+    lyn_page_free(&p);
+    LynContext c;
+    lyn_ctx_init(&c);
+    lyn_ctx_set(&c, "theme", lyn_str("dark"), LYN_CTX_SAFE); lyn_ctx_set(&c, "user", NULL, LYN_CTX_SESSION); lyn_ctx_set(&c, "price", lyn_int(3), LYN_CTX_EXPLICIT);
+    CHECK(lyn_ctx_client_writable(&c, "theme") && !lyn_ctx_client_writable(&c, "user") && !lyn_ctx_client_writable(&c, "price") && lyn_to_int(lyn_ctx_get(&c, "price")) == 3, "What the browser may set in the context");
+    lyn_ctx_free(&c);
+}
+
+static bool row_is(LynVal *row, const char *want) { /* frees it */
+    char *js = lyn_json_stringify(row);
+    bool same = strcmp(js, want) == 0;
+    if (!same) fprintf(stderr, "  %s\n  not %s\n", js, want);
+    free(js); lyn_free(row);
+    return same;
+}
+
+static void test_rows(void) {
+    LynDb *db = lyn_db_open(":memory:");
+    db->quiet = true;
+    /* Values by name and by place, each kind of them */
+    LynVal *by = lyn_json_parse("{\"s\": \"it's\", \":i\": 7, \"@d\": 1.5, \"$b\": true, \"n\": null, \"l\": [1, 2], \"unused\": 1}", NULL, 0);
+    CHECK(row_is(lyn_db_query_one(db, "SELECT :s AS s, :i AS i, @d AS d, $b AS b, :n AS n, :l AS l, :s AS again", by), "{\"s\":\"it's\",\"i\":7,\"d\":1.5,\"b\":1,\"n\":null,\"l\":\"[1,2]\",\"again\":\"it's\"}"), "Values by their names");
+    lyn_free(by);
+    by = lyn_json_parse("[\"it's\", 7, 1.5, false, null, {\"a\": 1}]", NULL, 0);
+    CHECK(row_is(lyn_db_query_one(db, "SELECT ? AS s, ? AS i, ? AS d, ? AS b, ? AS n, ? AS o", by), "{\"s\":\"it's\",\"i\":7,\"d\":1.5,\"b\":0,\"n\":null,\"o\":\"{\\\"a\\\":1}\"}"), "and by their places");
+    lyn_free(by);
+
+    CHECK(lyn_db_exec_script(db, "CREATE TABLE lines (id INTEGER PRIMARY KEY, name TEXT, \"order\" INTEGER, is_admin INTEGER DEFAULT 0)"), "A table with a column that is a word of SQL");
+    static const char *const OPEN[] = {"is_admin", NULL};
+    LynModelSchema lines = {"lines", NULL, NULL, (const char **)OPEN};
+    LynVal *a = lyn_json_parse("{\"name\": \"tea\", \"order\": 2, \"is_admin\": 1, \"name = 'x' --\": 1}", NULL, 0), *no = lyn_json_parse("{\"is_admin\": 1}", NULL, 0);
+    CHECK(lyn_model_create(db, &lines, a) == 1 && lyn_model_create(db, &lines, a) == 2 && lyn_model_create(db, &lines, no) == -1, "Rows are added, not with a guarded column");
+    CHECK(row_is(lyn_model_find(db, &lines, 1), "{\"id\":1,\"name\":\"tea\",\"order\":2,\"is_admin\":0}"), "and are as they were given");
+    lyn_obj_set_int(a, "order", 9);
+    CHECK(lyn_model_update(db, &lines, 1, a) && lyn_db_changes(db) == 1 && !lyn_model_update(db, &lines, 1, no), "One is changed, not its guarded column");
+    CHECK(row_is(lyn_model_all(db, &lines), "[{\"id\":1,\"name\":\"tea\",\"order\":9,\"is_admin\":0},{\"id\":2,\"name\":\"tea\",\"order\":2,\"is_admin\":0}]"), "only that one");
+    CHECK(lyn_model_delete(db, &lines, 1) && !lyn_model_delete(db, &lines, 1) && lyn_model_find(db, &lines, 1) == NULL, "One is deleted");
+    CHECK(row_is(lyn_model_find(db, &lines, 2), "{\"id\":2,\"name\":\"tea\",\"order\":2,\"is_admin\":0}"), "the other stays");
+    lyn_free(a); lyn_free(no);
+
+    LynMigration migs[] = {{"001_teas", "CREATE TABLE teas (id INTEGER)", "DROP TABLE teas"}, {"002_cups", "CREATE TABLE cups (id INTEGER)", "DROP TABLE cups"}, {"003_bad", "CREATE TABLE", NULL}};
+    CHECK(lyn_migrator_run(db, migs, 1) == 1 && lyn_migrator_run(db, migs, 2) == 1 && lyn_migrator_run(db, migs, 2) == 0 && lyn_migrator_run(db, migs, 3) == -1, "Migrations run once, and a mistake is told");
+    LynVal *st = lyn_migrator_status(db, migs, 3);
+    CHECK(lyn_obj_get_int(lyn_arr_get(st, 0), "batch", 0) == 1 && lyn_obj_get_int(lyn_arr_get(st, 1), "batch", 0) == 2 && !lyn_obj_get_bool(lyn_arr_get(st, 2), "applied", true), "which ones have run");
+    lyn_free(st);
+    CHECK(lyn_migrator_rollback(db, migs, 3) && lyn_db_exec(db, "INSERT INTO teas VALUES (1)", NULL) == 1 && lyn_db_exec(db, "INSERT INTO cups VALUES (1)", NULL) < 0, "The last ones are undone");
+    CHECK(lyn_migrator_rollback(db, migs, 3) && lyn_migrator_rollback(db, migs, 3) && lyn_db_exec(db, "INSERT INTO teas VALUES (1)", NULL) < 0, "then those before, then nothing");
+    lyn_db_close(db);
+}
+
+static void test_batteries(void) {
+    /* A signed call from another service counts once, and only as it was signed */
+    uint8_t pk[32], sk[64];
+    lyn_ed25519_keygen(pk, sk);
+    LynReplayCache seen;
+    lyn_replay_init(&seen);
+    int64_t now = (int64_t)time(NULL);
+    char *h = lyn_service_sign_hmac("a secret of both", "shop", "POST", "/in", "{}", now, "n1"), *e = lyn_service_sign_ed25519(sk, "shop", "POST", "/in", "{}", now, "n2");
+    CHECK(!lyn_service_verify_hmac("a secret of both", "shop", "POST", "/in", "{ }", now, "n1", h, &seen) && !lyn_service_verify_hmac("a secret of both", "shop", "POST", "/in", "{}", now, "n1", NULL, &seen) && !lyn_service_verify_hmac("another", "shop", "POST", "/in", "{}", now, "n1", h, &seen), "A changed call, one without a signature, another secret");
+    CHECK(lyn_service_verify_hmac("a secret of both", "shop", "POST", "/in", "{}", now, "n1", h, &seen) && !lyn_service_verify_hmac("a secret of both", "shop", "POST", "/in", "{}", now, "n1", h, &seen), "The right one once, although wrong ones came before");
+    CHECK(!lyn_service_verify_ed25519(pk, "shop", "GET", "/in", "{}", now, "n2", e, &seen) && !lyn_service_verify_ed25519(pk, "shop", "POST", "/in", "{}", now, "n2", "AAAA", &seen) && !lyn_service_verify_ed25519(pk, "shop", "POST", "/in", "{}", now - 301, "n2", e, &seen), "The same with a key pair");
+    CHECK(lyn_service_verify_ed25519(pk, "shop", "POST", "/in", "{}", now, "n2", e, &seen) && !lyn_service_verify_ed25519(pk, "shop", "POST", "/in", "{}", now, "n2", e, &seen) && lyn_service_verify_ed25519(pk, "shop", "POST", "/in", "{}", now, "n2", e, NULL), "once, where it is remembered");
+    free(h);
+    h = lyn_service_sign_hmac("a secret of both", "shop", "POST", "/in", "{}", now - 301, "n3");
+    CHECK(!lyn_service_verify_hmac("a secret of both", "shop", "POST", "/in", "{}", now - 301, "n3", h, &seen) && !lyn_replay_check_and_record(&seen, "", 60), "Too old, and without a number");
+    free(h); free(e);
+    for (int i = 0; i < 10001; i++) { char n[24]; snprintf(n, sizeof(n), "old-%d", i); lyn_obj_set_int(seen.nonces, n, now - 5); }
+    CHECK(lyn_replay_check_and_record(&seen, "n4", 0) && seen.nonces->u.o.len == 3 && !lyn_replay_check_and_record(&seen, "n1", 60), "What is over is forgotten, what counts isn't");
+    lyn_replay_free(&seen);
+
+    /* Limits: addresses that were quiet for long go when there are many */
+    LynRateLimiter rl;
+    lyn_rl_init(&rl);
+    int wait = 0;
+    CHECK(lyn_rl_allow(&rl, "busy", 1, 3600, &wait) && !lyn_rl_allow(&rl, "busy", 1, 3600, &wait) && wait > 0, "One in an hour");
+    for (int i = 0; i < 1200; i++) {
+        char k[24];
+        snprintf(k, sizeof(k), "%s%d", i < 1000 ? "a|" : "keep|", i);
+        LynVal *t = lyn_arr(); lyn_arr_push(t, lyn_int(now - 7200));
+        lyn_obj_set(rl.buckets, k, t);
+    }
+    CHECK(lyn_rl_allow(&rl, "new", 1, 60, NULL) && !lyn_obj_has(rl.buckets, "a|5") && lyn_obj_has(rl.buckets, "keep|1005") && !lyn_rl_allow(&rl, "busy", 1, 3600, NULL), "The quiet ones are forgotten, a limit that counts isn't");
+    lyn_rl_free(&rl);
+
+    LynCache c;
+    lyn_cache_init_mem(&c);
+    LynVal *one = lyn_int(1);
+    for (int i = 0; i < 10001; i++) { char k[24]; snprintf(k, sizeof(k), "k%d", i); lyn_cache_set(&c, k, one, 0); }
+    LynVal *first = lyn_cache_get(&c, "k0"), *last = lyn_cache_get(&c, "k10000");
+    CHECK(c.mem->u.o.len < 10000 && !first && lyn_to_int(last) == 1, "A cache in memory doesn't grow without an end: the oldest go");
+    lyn_free(one); lyn_free(first); lyn_free(last);
+    lyn_cache_free(&c);
+
+    /* Files: only below the folder */
+    char dir[] = "build/disk-XXXXXX", out[40];
+    CHECK(mkdtemp(dir) != NULL, "a folder");
+    LynDisk d;
+    lyn_disk_init(&d, dir, "0123456789abcdef0123456789abcdef");
+    CHECK(lyn_disk_put(&d, "in/a.txt", "tea", 3) && lyn_disk_exists(&d, "in/a.txt") && !lyn_disk_exists(&d, "in") && !lyn_disk_exists(&d, "b.txt") && !lyn_disk_exists(&d, "../run"), "A file that is there");
+    snprintf(out, sizeof(out), "%s/out", dir);
+    CHECK(symlink("..", out) == 0 && !lyn_disk_put(&d, "out/x.txt", "x", 1) && !lyn_disk_put(&d, "out/new/x.txt", "x", 1) && !lyn_disk_delete(&d, "out/x.txt") && !lyn_disk_delete(&d, "../x"), "none outside it, through a link neither");
+    CHECK(lyn_disk_delete(&d, "in/a.txt") && !lyn_disk_exists(&d, "in/a.txt") && !lyn_disk_delete(&d, "in/a.txt"), "and it is deleted once");
+    unlink(out);
+    /* A signed address is for one path and one time, however long the path is */
+    char long_path[1500], sig[65] = "";
+    memset(long_path, 'a', sizeof(long_path));
+    for (size_t i = 100; i < sizeof(long_path); i += 100) long_path[i] = '/';
+    long_path[sizeof(long_path) - 1] = '\0';
+    char *url = lyn_disk_signed_url(&d, long_path, 60);
+    long long until = atoll(strstr(url, "&exp=") + 5);
+    snprintf(sig, sizeof(sig), "%s", strstr(url, "&sig=") + 5);
+    free(url);
+    CHECK(lyn_disk_verify_signed_url(&d, long_path, until, sig) && !lyn_disk_verify_signed_url(&d, long_path, until + 1000000, sig), "The time of a long address is signed");
+    long_path[sizeof(long_path) - 2] = 'b';
+    CHECK(!lyn_disk_verify_signed_url(&d, long_path, until, sig), "and so is the end of its path");
+    char *deep = malloc(PATH_MAX + 200), abs[PATH_MAX];
+    memset(deep, 'a', PATH_MAX + 199);
+    for (int i = 100; i < PATH_MAX + 199; i += 100) deep[i] = '/';
+    deep[PATH_MAX + 199] = '\0';
+    CHECK(!lyn_disk_resolve_safe(&d, deep, abs, sizeof(abs)), "A path that is too long is none, not the beginning of it");
+    free(deep);
+    snprintf(out, sizeof(out), "%s/in", dir);
+    rmdir(out);
+    CHECK(rmdir(dir) == 0, "nothing of it is left");
+    lyn_disk_free(&d);
+
+    char *s1 = lyn_s3_sigv4_auth("AKID", "secret", "eu-west-1", "PUT", "b.s3.test", "/a.txt", "UNSIGNED-PAYLOAD", "20260101T000000Z"), *s2 = lyn_s3_sigv4_auth("AKID", "secret", "eu-west-1", "PUT", "b.s3.test", "/b.txt", "UNSIGNED-PAYLOAD", "20260101T000000Z");
+    CHECK(strncmp(s1, "AWS4-HMAC-SHA256 Credential=AKID/20260101/eu-west-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=", 131) == 0 && strcmp(s1, s2) != 0, "The signature for S3 is for one file");
+    free(s1); free(s2);
+
+    LynMailer m;
+    lyn_mailer_init_fake(&m);
+    LynVal *mails = lyn_mailer_sent(&m), *none = lyn_mailer_sent(NULL);
+    CHECK(lyn_arr_len(mails) == 0 && lyn_arr_len(none) == 0, "No mail yet");
+    lyn_free(mails);
+    lyn_mailer_send(&m, "a@shop.test", "b@shop.test", "Tea", "It is ready", false);
+    mails = lyn_mailer_sent(&m);
+    CHECK(lyn_arr_len(mails) == 1 && strcmp(lyn_obj_get_str(lyn_arr_get(mails, 0), "subject", ""), "Tea") == 0, "the one that was sent");
+    lyn_free(mails); lyn_free(none);
+    lyn_mailer_free(&m);
+
+    static const char *const TO[][2] = {{"me@x.test", "<me@x.test>"}, {"Me <me@x.test>", "<me@x.test>"}, {"\"Jo <other@y.test>\" <me@x.test>", "<me@x.test>"}, {"\"Jo \\\" <other@y.test>\" <me@x.test> ", "<me@x.test>"},
+        {"Jo <other@y.test> <me@x.test>", ""}, {"<me@x.test>, other@y.test", ""}, {"me@x.test, other@y.test", ""}, {"\"Jo <other@y.test>\"", ""}, {"Jo <me@x.test", ""}, {"Jo <>", ""}, {"nobody", ""}};
+    for (size_t i = 0; i < sizeof(TO) / sizeof(*TO); i++) {
+        char *got = handed_to(TO[i][0]);
+        if (strcmp(got, TO[i][1]) != 0) fprintf(stderr, "  %s went to \"%s\"\n", TO[i][0], got);
+        CHECK(strcmp(got, TO[i][1]) == 0, "A mail goes to the address, not to what a name says");
+        free(got);
+    }
+    char *mail = lyn_smtp_format_message("a@x.test", "b@x.test", "Tea", "one\r.\rtwo\n.\r\nthree", false, NULL, 0);
+    CHECK(strstr(mail, "\r\n\r\none\r\n..\r\ntwo\r\n..\r\nthree\r\n.\r\n") != NULL, "No line of a mail ends it, whatever ends the line");
+    free(mail);
+
+    static const char *const FILES[][2] = {{"tea.txt", "tea.txt"}, {"C:\\\\tmp\\\\tea.txt", "tea.txt"}, {".htaccess", "htaccess"}, {"<.htaccess", "htaccess"}, {"?..", "file"}, {"*. .|.env", "env"}, {"a. b.c", "a. b.c"}, {"..", "file"}};
+    for (size_t i = 0; i < sizeof(FILES) / sizeof(*FILES); i++) {
+        char *got = upload_name(FILES[i][0]);
+        if (strcmp(got, FILES[i][1]) != 0) fprintf(stderr, "  %s is called \"%s\"\n", FILES[i][0], got);
+        CHECK(strcmp(got, FILES[i][1]) == 0, "An upload's name has no path and begins with no dot");
+        free(got);
+    }
+
+    LynLive l;
+    lyn_live_init(&l);
+    int64_t before = lyn_live_latest(&l), cursor = 0;
+    for (int i = 0; i < 5; i++) { LynVal *v = lyn_int(i); lyn_live_emit(&l, "teas", v); lyn_free(v); }
+    lyn_live_prune(&l, 2);
+    LynVal *kept = lyn_live_since(&l, "*", 0, &cursor);
+    CHECK(lyn_arr_len(kept) == 2 && lyn_to_int(lyn_obj_get(lyn_arr_get(kept, 1), "payload")) == 4 && cursor > before, "The newest events are kept");
+    lyn_free(kept);
+    lyn_live_free(&l);
+
+    /* Which addresses are inside */
+    char why[200];
+    static const char *const INSIDE[] = {"http://10.0.0.1/", "http://172.16.0.1/", "http://172.31.9.9/", "http://192.168.1.1/", "http://100.64.0.1/", "http://224.0.0.1/", "http://2130706433/", "http://0x7f.1/", "http://localhost./", "http://db/",
+        "http://a.localhost/", "http://a.local/", "http://a.internal/", "http://a.home.arpa/", "http://[::1]/", "http://[::ffff:10.0.0.1]/", "http://[2002:7f00:1::]/", "http://[64:ff9b::10.0.0.1]/", "http://[fd00::1]/", "http://[fe80::1]/", "http://[ff02::1]/",
+        "http://[::1/", "http://a@b.test/", "http://b.test\\@c.test/", "ftp://b.test/", "http:///x", "http://[nonsense]/", ""};
+    for (size_t i = 0; i < sizeof(INSIDE) / sizeof(*INSIDE); i++) CHECK(!lyn_outbound_url_allowed(INSIDE[i], false, why, sizeof(why)) && *why, INSIDE[i]);
+    static const char *const OUTSIDE[] = {"http://172.15.0.1/", "http://172.32.0.1/", "http://192.169.0.1/", "http://100.63.0.1/", "http://100.128.0.1/", "https://b.test:8443/x", "http://[2606:4700::1]/", "http://[2002:808:808::]/", "HTTPS://B.TEST"};
+    for (size_t i = 0; i < sizeof(OUTSIDE) / sizeof(*OUTSIDE); i++) CHECK(lyn_outbound_url_allowed(OUTSIDE[i], false, why, sizeof(why)) && !*why, OUTSIDE[i]);
+
+    LynVal *rules = lyn_json_parse("{\"site\": \"url\", \"at\": \"url\", \"none\": \"url\", \"js\": \"url\", \"two\": \"url\"}", NULL, 0), *data = lyn_json_parse("{\"site\": \"https://a.test/x\", \"at\": \"http://\", \"none\": \"\", \"js\": \"javascript:alert(1)\", \"two\": \"https://a.test/x y\"}", NULL, 0);
+    LynVal *got = lyn_validate(data, rules);
+    LynVal *errs = lyn_obj_get(got, "errors");
+    CHECK(errs->u.o.len == 3 && lyn_obj_has(errs, "at") && lyn_obj_has(errs, "js") && lyn_obj_has(errs, "two"), "What counts as an address on the web");
+    lyn_free(rules); lyn_free(data); lyn_free(got);
+
+    rules = lyn_json_parse("{\"to\": \"email\"}", NULL, 0);
+    static const char *const MAILS[] = {"a@b.test", "a.b+c@b.co.test", "\xc3\xa9@b.test", "a@b.test\n", "\na@b.test", "a@b.test\r\nBcc: c@d.test", "a b@c.test", "a@b.test ", "<a@b.test>", "a@b.test,c", "a@b.test;c", "a\t@b.test", "a@b", "@b.test", "a@@b.test", "a@b.test\x7f"};
+    for (size_t i = 0; i < sizeof(MAILS) / sizeof(*MAILS); i++) {
+        data = lyn_obj();
+        lyn_obj_set_str(data, "to", MAILS[i]);
+        got = lyn_validate(data, rules);
+        CHECK(lyn_obj_has(lyn_obj_get(got, "errors"), "to") == (i > 2), MAILS[i]);
+        lyn_free(data); lyn_free(got);
+    }
+    lyn_free(rules);
+}
+
+/* What is said about a job at each step; the same without a database (tests, and programs without one) as with it */
+static char *a_jobs_life(LynDb *db) {
+    LynQueue q;
+    LynBuf b;
+    lynbuf_init(&b);
+    lyn_queue_init(&q, db, NULL);
+    LynVal *with = lyn_json_parse("{\"to\": \"ada\"}", NULL, 0);
+    /* one after the other: C may take the arguments of a call in any order, and GCC does */
+    long long first = lyn_queue_push(&q, "mail", with, 0, 0, "k", "7", 2), again = lyn_queue_push(&q, "mail", with, 0, 0, "k", "7", 2);
+    long long soon = lyn_queue_push(&q, "soon", NULL, 5, 0, NULL, NULL, 1), later = lyn_queue_push(&q, "later", NULL, 9, 3600, NULL, NULL, 1);
+    lynbuf_appendf(&b, "pushed %lld %lld %d %d ", first, again, soon > 1, later > 2);
+    for (int i = 0; i < 6; i++) {
+        LynVal *j = lyn_queue_pop(&q, i == 3 ? -1 : 60);
+        if (!j) { lynbuf_puts(&b, "| none "); continue; }
+        int64_t id = lyn_obj_get_int(j, "id", 0);
+        const char *lease = lyn_obj_get_str(j, "lease", "");
+        char *pl = lyn_json_stringify(lyn_obj_get(j, "payload"));
+        lynbuf_appendf(&b, "| %s %s ", lyn_obj_get_str(j, "type", ""), pl);
+        free(pl);
+        bool told = lyn_queue_progress(&q, id, "not mine", 1, ""), ended = lyn_queue_complete(&q, id, "", NULL), failed = lyn_queue_fail(&q, id + 100, lease, "x");
+        lynbuf_appendf(&b, "%d%d%d ", told, ended, failed);
+        LynVal *done = lyn_json_parse("{\"sent\": 1}", NULL, 0);
+        lynbuf_appendf(&b, "%d ", lyn_queue_progress(&q, id, lease, 140, "half"));
+        if (i == 0) {
+            bool once = lyn_queue_complete(&q, id, lease, done), twice = lyn_queue_complete(&q, id, lease, done);
+            lynbuf_appendf(&b, "%d%d", once, twice);
+        }
+        if (i == 1) {
+            lynbuf_appendf(&b, "%d", lyn_queue_fail_told(&q, id, lease, "No such address", "smtp said 550"));
+            if (db) lyn_db_exec(db, "UPDATE lyn_jobs SET available_at = 0 WHERE type = 'mail'", NULL); else lyn_obj_set_int(lyn_arr_get(q.mem_jobs, 0), "available_at", 0);
+        }
+        if (i == 2) { /* its worker is gone: nobody finishes it, and there is no attempt left */
+            if (db) lyn_db_exec(db, "UPDATE lyn_jobs SET lease_until = 1 WHERE type = 'mail'", NULL); else lyn_obj_set_int(lyn_arr_get(q.mem_jobs, 0), "lease_until", 1);
+        }
+        lyn_free(done); lyn_free(j);
+        LynVal *mine = lyn_queue_get_job(&q, id, "7", false), *other = lyn_queue_get_job(&q, id, "8", false);
+        lynbuf_appendf(&b, " %s \"%s\" %s%s", lyn_obj_get_str(mine, "status", ""), lyn_obj_get_str(mine, "last_error", ""), other ? "for all" : "for one", lyn_obj_has(mine, "lease") || lyn_obj_has(mine, "failure") ? " and more" : "");
+        lyn_free(mine); lyn_free(other);
+    }
+    LynVal *st = lyn_queue_stats(&q), *one = lyn_queue_get_job(&q, 1, "7", false), *none = lyn_queue_get_job(&q, 99, "7", true);
+    char *js = lyn_json_stringify(st);
+    lynbuf_appendf(&b, "= %s, the first is %s: %s%s", js, lyn_obj_get_str(one, "status", ""), lyn_obj_get_str(one, "last_error", ""), none ? "?" : "");
+    free(js); lyn_free(st); lyn_free(one); lyn_free(none); lyn_free(with);
+    lyn_queue_free(&q);
+    return lynbuf_steal(&b);
+}
+
+static void test_jobs_in_memory(void) {
+    LynDb *db = lyn_db_open(":memory:");
+    char *a = a_jobs_life(db), *b = a_jobs_life(NULL);
+    static const char *const WANT = "pushed 1 1 1 1 | soon {} 000 1 10 completed \"\" for all| mail {\"to\":\"ada\"} 000 1 1 pending \"No such address\" for one| mail {\"to\":\"ada\"} 000 1  running \"No such address\" for one| none | none | none "
+        "= {\"pending\":1,\"running\":0,\"completed\":1,\"dead\":1}, the first is dead: the worker stopped before the job was done";
+    if (strcmp(a, WANT) != 0 || strcmp(b, WANT) != 0) fprintf(stderr, "want   %s\ntable  %s\nmemory %s\n", WANT, a, b);
+    CHECK(strcmp(a, WANT) == 0, "A job from the queue to its end");
+    CHECK(strcmp(b, WANT) == 0, "The same without a database");
+    free(a); free(b);
+    lyn_db_close(db);
+}
+
+static void test_values(void) {
+    /* A key for a list and an item for an object: the value keeps what it had */
+    LynVal *list = lyn_json_parse("[1]", NULL, 0), *obj = lyn_json_parse("{\"a\":1}", NULL, 0);
+    lyn_obj_set(list, "k", lyn_int(2));
+    lyn_arr_push(obj, lyn_int(2));
+    char *l = lyn_json_stringify(list), *o1 = lyn_json_stringify(obj);
+    CHECK(strcmp(l, "[1]") == 0 && strcmp(o1, "{\"a\":1}") == 0, "A value of another kind stays as it is");
+    free(l); free(o1); lyn_free(list); lyn_free(obj);
+    static const char *const V[] = {"null", "true", "false", "0", "5", "0.5", "\"\"", "\"0\"", "\"false\"", "\"x\"", "[]", "[0]", "{}", "{\"a\": 1}"};
+    static const char *const SAYS[] = {" 0 0 0", "true 1 1 1", "false 0 0 0", "0 0 0 0", "5 1 5 5", "0.5 1 0 0.5", " 0 0 0", "0 0 0 0", "false 0 0 0", "x 1 0 0", "[] 0 0 0", "[0] 1 0 0", "{} 0 0 0", "{\"a\":1} 1 0 0"};
+    for (int i = 0; i < 14; i++) {
+        LynVal *v = lyn_json_parse(V[i], NULL, 0), *w = lyn_clone(v);
+        char *t = lyn_to_cstr_alloc(v), got[80];
+        snprintf(got, sizeof(got), "%s %d %lld %g", t, lyn_is_truthy(v), (long long)lyn_to_int(v), lyn_to_double(v));
+        if (strcmp(got, SAYS[i]) != 0) fprintf(stderr, "  %s: %s, not %s\n", V[i], got, SAYS[i]);
+        CHECK(strcmp(got, SAYS[i]) == 0 && lyn_equal(v, w), V[i]);
+        for (int j = 0; j < i; j++) {
+            LynVal *o = lyn_json_parse(V[j], NULL, 0);
+            CHECK(!lyn_equal(v, o) && !lyn_equal(o, v), "Two that are different");
+            lyn_free(o);
+        }
+        free(t); lyn_free(v); lyn_free(w);
+    }
+    LynVal *a = lyn_arr(), *o = lyn_json_parse("{\"a\": 1, \"b\": 2}", NULL, 0), *more = lyn_json_parse("{\"b\": 3, \"c\": [4]}", NULL, 0);
+    lyn_arr_set(a, 2, lyn_str("c")); lyn_arr_set(a, 2, lyn_str("C")); lyn_arr_set(o, 0, lyn_int(1));
+    CHECK(row_is(a, "[null,null,\"C\"]"), "A place behind the end is filled up to it");
+    lyn_obj_merge(o, more); lyn_obj_merge(o, NULL);
+    CHECK(row_is(o, "{\"a\":1,\"b\":3,\"c\":[4]}") && lyn_arr_len(lyn_obj_get(more, "c")) == 1, "What is merged in goes over what was there, and stays whole itself");
+    lyn_free(more);
+    char why[120];
+    CHECK(lyn_json_parse_ex(NULL, 0, 100, 5, why, sizeof(why)) == NULL && *why && lyn_json_parse_ex("[1, 2, 3]", 9, 5, 5, why, sizeof(why)) == NULL && strstr(why, "maximum size"), "Nothing, and too much");
+    LynVal *halves = lyn_json_parse("[\"\\ud800x\", \"\\udc00\\ud800\", \"\\ud83d\\ude00\"]", why, sizeof(why));
+    CHECK(strcmp(lyn_as_str(lyn_arr_get(halves, 0), ""), "\xEF\xBF\xBDx") == 0 && strcmp(lyn_as_str(lyn_arr_get(halves, 1), ""), "\xEF\xBF\xBD\xEF\xBF\xBD") == 0 && strcmp(lyn_as_str(lyn_arr_get(halves, 2), ""), "\xF0\x9F\x98\x80") == 0, "Half of a surrogate pair is no character: a text is always UTF-8");
+    lyn_free(halves);
+}
+
+static bool put_there(const char *path, const char *sql) { /* a copy, made elsewhere and moved over what is there */
+    char copy[200];
+    snprintf(copy, sizeof(copy), "%s.copy", path);
+    sqlite3 *h = NULL;
+    bool ok = sqlite3_open(copy, &h) == SQLITE_OK && sqlite3_exec(h, sql, NULL, NULL, NULL) == SQLITE_OK;
+    sqlite3_close(h);
+    return ok && rename(copy, path) == 0;
+}
+
+static void test_another_file(void) {
+    char dir[] = "build/other-XXXXXX", f[80], x[100];
+    CHECK(mkdtemp(dir) != NULL, "a folder");
+    snprintf(f, sizeof(f), "%s/a.sqlite", dir);
+    LynDb *a = lyn_db_open(f);
+    CHECK(lyn_db_exec(a, "CREATE TABLE t (n TEXT)", NULL) >= 0 && lyn_db_exec(a, "INSERT INTO t VALUES ('of a')", NULL) == 1, "One is open");
+    LynDb *same = lyn_db_open(f);
+    CHECK(row_is(lyn_db_query(same, "SELECT * FROM t", NULL), "[{\"n\":\"of a\"}]") && lyn_db_exec(same, "INSERT INTO t VALUES ('of a, too')", NULL) == 1, "and once more: its -wal counts for both");
+    lyn_db_close(same);
+    CHECK(put_there(f, "CREATE TABLE t (n TEXT); INSERT INTO t VALUES ('of b')"), "A copy goes to its place");
+    LynDb *b = lyn_db_open(f); /* before the first one is closed: another process does that */
+    CHECK(row_is(lyn_db_query(b, "SELECT * FROM t", NULL), "[{\"n\":\"of b\"}]") && lyn_db_exec(b, "INSERT INTO t VALUES ('to b')", NULL) == 1, "Who opens it gets the copy, without the changes of the other");
+    lyn_db_follow(a);
+    a->quiet = true;
+    CHECK(lyn_db_exec(a, "INSERT INTO t VALUES ('lost')", NULL) < 0 && lyn_db_query_one(a, "SELECT * FROM t", NULL) == NULL, "The first one writes and reads nothing any more");
+    snprintf(x, sizeof(x), "%s-wal", f);
+    struct stat was, now;
+    CHECK(stat(x, &was) == 0, "The copy has a -wal of its own");
+    lyn_db_close(a);
+    CHECK(stat(x, &now) == 0 && now.st_ino == was.st_ino && lyn_db_exec(b, "INSERT INTO t VALUES ('to b, too')", NULL) == 1, "and the other takes nothing with it when it's closed");
+    lyn_db_close(b);
+    b = lyn_db_open(f);
+    CHECK(row_is(lyn_db_query(b, "SELECT * FROM t", NULL), "[{\"n\":\"of b\"},{\"n\":\"to b\"},{\"n\":\"to b, too\"}]") && row_is(lyn_db_query_one(b, "PRAGMA integrity_check", NULL), "{\"integrity_check\":\"ok\"}"), "The copy is whole, with all that was added");
+    lyn_db_close(b);
+    b = lyn_db_open(f);
+    CHECK(lyn_db_exec(b, "INSERT INTO t VALUES ('last')", NULL) == 1 && put_there(f, "CREATE TABLE t (n TEXT)"), "Another copy, and then the app ends");
+    lyn_db_close(b);
+    CHECK(stat(x, &now) != 0, "no -wal of the old one is left for whoever opens the copy, whatever program that is");
+    static const char *const LEFT[] = {"", "-wal", "-shm", "-wal.old", "-lyn"};
+    for (int i = 0; i < 5; i++) { snprintf(x, sizeof(x), "%s%s", f, LEFT[i]); unlink(x); }
+    CHECK(rmdir(dir) == 0, "nothing else is left");
+}
+
 int main(void) {
+    test_another_file();
+    test_jobs_in_memory();
+    test_values();
+    test_page();
+    test_rows();
+    test_batteries();
+    test_permissions_in_memory();
+    test_tokens_taken_back();
+    test_session_cleared();
     printf("=== Lyn-C Core & Security Unit Tests ===\n");
 
     /* 1. Crypto: SHA-256, HMAC, PBKDF2, Ed25519, CT-equal */
@@ -102,6 +740,34 @@ int main(void) {
     CHECK(lyn_perms_can(perms, "10", "posts.edit"), "RBAC wildcard grant");
     CHECK(!lyn_perms_can(perms, "10", "posts.delete"), "RBAC explicit deny overrides wildcard");
     CHECK(lyn_perms_can(perms, "10", "admin.all|posts.edit"), "RBAC OR expression");
+    /* Rows of a role or a group that isn't there (written by hand, or by an earlier version) give nobody a permission */
+    static const char *const LOOSE[] = {
+        "INSERT INTO lyn_role_permissions (role_name, permission_name) VALUES ('ghost', '*')", "INSERT INTO lyn_user_roles VALUES ('11', 'ghost')",
+        "INSERT INTO lyn_rbac_group_roles VALUES (77, 'editor')", "INSERT INTO lyn_rbac_group_members VALUES (77, '12')",
+        "INSERT INTO lyn_rbac_groups (id, name, slug) VALUES (5, 'Desk', 'desk')", "INSERT INTO lyn_rbac_group_roles VALUES (5, 'editor')",
+        "INSERT INTO lyn_rbac_group_members VALUES (5, '13')", NULL};
+    for (int i = 0; LOOSE[i]; i++) CHECK(lyn_db_exec(db, LOOSE[i], NULL) >= 0, LOOSE[i]);
+    CHECK(!lyn_perms_can(perms, "11", "posts.edit"), "A role that isn't there gives nothing");
+    CHECK(!lyn_perms_can(perms, "12", "posts.edit"), "Nor does a group that isn't");
+    CHECK(lyn_perms_can(perms, "13", "posts.edit") && !lyn_perms_can(perms, "13", "posts.delete"), "One that is does");
+    LynVal *none = lyn_perms_effective_set(perms, "12"), *ghosts = lyn_perms_effective_set(perms, "11");
+    CHECK(lyn_arr_len(none) == 0 && lyn_arr_len(ghosts) == 0, "The lists say so too");
+    lyn_free(none); lyn_free(ghosts);
+    /* A list that can't be read may hold a denial: then nobody has the permission, and it says why */
+    CHECK(lyn_db_exec(db, "INSERT INTO lyn_user_roles VALUES ('14', 'editor')", NULL) == 1 && lyn_db_exec(db, "INSERT INTO lyn_user_permissions VALUES ('14', 'posts.edit', 'deny')", NULL) == 1 && !lyn_perms_can(perms, "14", "posts.edit"), "One account is denied it");
+    CHECK(lyn_db_exec(db, "INSERT INTO lyn_user_permissions VALUES ('15', 'posts.edit', 'allow')", NULL) == 1 && lyn_perms_can(perms, "15", "posts.edit"), "Another has it itself");
+    static const char *const LISTS[] = {"lyn_user_permissions", "lyn_role_permissions", "lyn_user_roles", "lyn_rbac_group_members"};
+    for (int i = 0; i < 4; i++) {
+        char away[160], back[160];
+        snprintf(away, sizeof(away), "ALTER TABLE %s RENAME TO away", LISTS[i]);
+        snprintf(back, sizeof(back), "ALTER TABLE away RENAME TO %s", LISTS[i]);
+        CHECK(lyn_db_exec(db, away, NULL) >= 0, away);
+        LynVal *why_not = lyn_perms_inspect(perms, "10", "posts.edit");
+        CHECK(!lyn_obj_get_bool(why_not, "allowed", true) && strstr(lyn_obj_get_str(why_not, "reason", ""), "can't be read"), LISTS[i]);
+        lyn_free(why_not);
+        CHECK(!lyn_perms_can(perms, "10", "posts.edit") && (i == 1 || !lyn_perms_can(perms, "15", "posts.edit")), "Nobody has it then");
+        CHECK(lyn_db_exec(db, back, NULL) >= 0 && lyn_perms_can(perms, "10", "posts.edit") && lyn_perms_can(perms, "15", "posts.edit"), "And as before afterwards");
+    }
     lyn_perms_free(perms);
 
     /* 5. Batteries: CSV formula injection (H-30), Queue leases (H-20), Live deny-by-default (H-19), Cron, SSRF (H-32) */
@@ -117,6 +783,23 @@ int main(void) {
     lyn_live_allow_channel(&live, "board", "public");
     CHECK(lyn_live_authorize(&live, "board", NULL, NULL), "Live explicit public allow");
 
+    { /* A page that slept through more events than are kept gets one without a payload for each channel: it loads the value again */
+        LynLive busy;
+        lyn_live_init(&busy);
+        LynVal *one = lyn_int(1);
+        const int64_t first = lyn_live_emit(&busy, "board", one);
+        int64_t at[1001], latest = 0;
+        for (int i = 0; i < 1001; i++) at[i] = lyn_live_emit(&busy, i % 2 ? "board" : "other", one);
+        LynVal *late = lyn_live_since(&busy, "board,news", first, &latest), *near = lyn_live_since(&busy, "board,news", at[501], NULL), *now = lyn_live_since(&busy, "board", at[1000], NULL), *all = lyn_live_since(&busy, NULL, 0, NULL);
+        const LynVal *a = lyn_arr_get(late, 0), *b = lyn_arr_get(late, 1);
+        CHECK(latest == at[1000] && first < at[0] && at[0] < at[1000], "The numbers go up");
+        CHECK(strcmp(lyn_obj_get_str(a, "channel", ""), "board") == 0 && strcmp(lyn_obj_get_str(b, "channel", ""), "news") == 0 && lyn_obj_has(a, "payload") && lyn_obj_get(a, "payload")->type == LYN_NULL && lyn_obj_get(b, "payload")->type == LYN_NULL, "Both channels are to be read again");
+        CHECK(lyn_obj_get_int(lyn_arr_get(late, 2), "payload", 0) == 1 && lyn_arr_len(all) < 1001 && lyn_arr_len(all) >= 500, "Then what is kept");
+        CHECK(lyn_arr_len(near) == 249 && lyn_obj_get_int(lyn_arr_get(near, 0), "payload", 0) == 1 && lyn_arr_len(now) == 0, "Who missed less gets just that");
+        lyn_free(one); lyn_free(late); lyn_free(near); lyn_free(now); lyn_free(all);
+        lyn_live_free(&busy);
+    }
+
     LynQueue q; lyn_queue_init(&q, db, &live);
     int64_t jid = lyn_queue_push(&q, "export", NULL, 5, 0, "uniq-1", "u1", 3);
     int64_t jid2 = lyn_queue_push(&q, "export", NULL, 5, 0, "uniq-1", "u1", 3);
@@ -128,6 +811,22 @@ int main(void) {
     CHECK(lyn_queue_complete(&q, jid, lyn_obj_get_str(job, "lease", ""), NULL), "Queue complete");
     lyn_free(job);
     lyn_queue_free(&q);
+
+    /* The queue without a database: a job that failed for good runs again, or is forgotten */
+    LynQueue mem; lyn_queue_init(&mem, NULL, NULL);
+    int64_t one = lyn_queue_push(&mem, "one", NULL, 0, 0, NULL, NULL, 1), two = lyn_queue_push(&mem, "two", NULL, 0, 0, NULL, NULL, 1);
+    for (int i = 0; i < 2; i++) {
+        LynVal *next = lyn_queue_pop(&mem, 60);
+        CHECK(next && lyn_queue_fail(&mem, lyn_obj_get_int(next, "id", 0), lyn_obj_get_str(next, "lease", ""), "no ink"), "Queue in memory: a job fails");
+        lyn_free(next);
+    }
+    CHECK(lyn_queue_pop(&mem, 60) == NULL, "Queue in memory: failed for good");
+    CHECK(lyn_queue_retry(&mem, one) == 1 && lyn_queue_retry(&mem, one) == 0 && lyn_queue_retry(&mem, 99) == 0, "Queue in memory: runs again, once");
+    LynVal *back = lyn_queue_pop(&mem, 60);
+    CHECK(back && lyn_obj_get_int(back, "id", 0) == one, "Queue in memory: that one");
+    lyn_free(back);
+    CHECK(lyn_queue_forget(&mem, one) == 0 && lyn_queue_forget(&mem, two) == 1 && lyn_queue_forget(&mem, 0) == 0, "Queue in memory: only what failed is forgotten");
+    lyn_queue_free(&mem);
     lyn_live_free(&live);
 
     CHECK(!lyn_outbound_url_allowed("http://169.254.169.254/latest/meta-data", false, eb, sizeof(eb)), "SSRF metadata IP blocked");
@@ -225,6 +924,494 @@ int main(void) {
     num = lyn_double(-1e300); all = all && lyn_to_int(num) == INT64_MIN; lyn_free(num);
     num = lyn_double(NAN); all = all && lyn_to_int(num) == 0; lyn_free(num);
     CHECK(all, "A number no int64_t holds");
+
+    /* 8. This computer (tests/run_visitor_tests.c has the rule): at a name that the developer allows in .env, and what no
+     * server passes on, but an app that calls lyn_http_handle() itself might */
+    LynApp named;
+    memset(&named, 0, sizeof named);
+    named.env.vars = lyn_obj();
+    lyn_obj_set_str(named.env.vars, "LYN_STUDIO_HOSTS", "shop.test, Other.Test:80,");
+    static const struct { const char *host, *header, *value; bool here, allowed; } ASKS[] = {
+        {"localhost:80", "", "", true, true}, {"shop.test", "", "", false, true}, {"SHOP.test:8080", "", "", false, true}, {"other.test", "", "", false, true}, {"evil.test", "", "", false, false},
+        {"shop.test.evil.test", "", "", false, false}, {"a.shop.test", "", "", false, false}, {"", "", "", false, false}, {"192.168.1.9", "", "", false, false},
+        {"shop.test", "X-Forwarded-For", "9.9.9.9", false, false}, {"shop.test", "X-Forwarded-For", "127.0.0.1", false, true}, {"shop.test", "X-Forwarded-Host", "shop.test", false, false}, {"shop.test", "Via", "1.1 edge", false, false},
+        {"localhost", "Forwarded", "for=127.0.0.1;host=localhost:80", true, true}, {"localhost", "Forwarded", "for=127.0.0.1;host=evil.test", false, false}, {"localhost", "Forwarded", "Host = \"evil.test\", for=127.0.0.1", false, false},
+        {"localhost", "Forwarded", "host=localhost", false, false}, {"localhost", "Forwarded", "for=127.0.0.1;host=\"[::1]:80\"", true, true}, {"shop.test", "Forwarded", "for=127.0.0.1;host=shop.test", false, true},
+        {"localhost", "Forwarded", "for=127.0.0.1;host", false, false}, {"localhost", "Forwarded", "for=127.0.0.1;hostess=evil.test", true, true}, {"localhost:80@evil.test", "", "", false, false}, {"[::1].evil.test", "", "", false, false},
+        {"localhost", "X Forwarded For", "127.0.0.1", false, false}, {"localhost", " cX-Forwarded-For", "127.0.0.1", false, false}, {"localhost", "X-AX-Forwarded-For", "127.0.0.1", true, true}};
+    for (size_t i = 0; i < sizeof ASKS / sizeof *ASKS; i++) {
+        LynVal *req = lyn_obj(), *headers = lyn_obj();
+        lyn_obj_set_str(headers, "Host", ASKS[i].host);
+        if (*ASKS[i].header) lyn_obj_set_str(headers, ASKS[i].header, ASKS[i].value);
+        lyn_obj_set_str(req, "peer", "127.0.0.1");
+        lyn_obj_set(req, "headers", headers);
+        const char *why = "";
+        bool here = lyn_http_is_this_computer(req, NULL), allowed = lyn_http_is_this_computer_as(&named, "LYN_STUDIO_HOSTS", req, &why);
+        if (here != ASKS[i].here || allowed != ASKS[i].allowed) fprintf(stderr, "%s, %s: %s\n", ASKS[i].host, ASKS[i].header, ASKS[i].value);
+        CHECK(here == ASKS[i].here && allowed == ASKS[i].allowed && (allowed || *why), "Only this computer, at its own names and the allowed ones");
+        CHECK(!lyn_http_is_this_computer_as(&named, "LYN_ADMIN_HOSTS", req, NULL) == !here, "A name allowed for one tool isn't for the other");
+        lyn_obj_set_str(req, "peer", "192.168.1.9");
+        CHECK(!lyn_http_is_this_computer_as(&named, "LYN_STUDIO_HOSTS", req, NULL), "Nor from another computer");
+        lyn_free(req);
+    }
+    /* A proxy of the developer's that passes on the allowed name, and one that names another */
+    for (int i = 0; i < 2; i++) {
+        LynVal *req = lyn_obj(), *headers = lyn_obj();
+        lyn_obj_set_str(headers, "Host", "shop.test");
+        lyn_obj_set_str(headers, "X-Forwarded-For", "127.0.0.1");
+        lyn_obj_set_str(headers, "X-Forwarded-Host", i ? "shop.test, evil.test" : "shop.test:443");
+        lyn_obj_set_str(req, "peer", "127.0.0.1");
+        lyn_obj_set(req, "headers", headers);
+        CHECK(lyn_http_is_this_computer_as(&named, "LYN_STUDIO_HOSTS", req, NULL) == !i && !lyn_http_is_this_computer(req, NULL), "The name in X-Forwarded-Host");
+        lyn_free(req);
+    }
+    /* A name with NUL in it, or too long, isn't the allowed one that it begins with */
+    char *longer = malloc(600);
+    memset(longer, 'a', 600);
+    memcpy(longer, "shop.test", 10);
+    for (int i = 0; i < 2; i++) {
+        LynVal *req = lyn_obj(), *headers = lyn_obj();
+        lyn_obj_set(headers, "Host", lyn_strn(longer, i ? 600 : 12));
+        lyn_obj_set_str(req, "peer", "127.0.0.1");
+        lyn_obj_set(req, "headers", headers);
+        CHECK(!lyn_http_is_this_computer_as(&named, "LYN_STUDIO_HOSTS", req, NULL), "Not a name");
+        lyn_free(req);
+    }
+    free(longer);
+    lyn_free(named.env.vars);
+
+    /* 9. Statements that name no column: which value is a secret isn't known, so the profiler hides them all */
+    CHECK(lyn_db_exec_script(db, "CREATE TABLE vault (id INTEGER, note TEXT, api_token TEXT); CREATE TABLE \"my \"\"vault\" (salt TEXT); CREATE TABLE plain_one (a TEXT)"), "tables");
+    static const struct { const char *sql; bool secret; } FILLS[] = {
+        {"INSERT INTO vault VALUES (1, ?, ?)", true}, {"insert or replace into\n\tVault values (?, ?, ?)", true}, {"REPLACE INTO main.vault SELECT ?, ?, ?", true}, {"INSERT INTO \"main\" . \"vault\" VALUES (?)", true},
+        {"INSERT INTO [vault] VALUES (?)", true}, {"INSERT INTO `vault` DEFAULT VALUES", true}, {"INSERT INTO \"my \"\"vault\" VALUES (?)", true}, {"INSERT INTO vault AS v VALUES (?)", true}, {"INSERT INTO /* there */ vault VALUES (?)", true},
+        {"WITH x AS (SELECT 1) INSERT INTO vault SELECT ?, ?, ?", true}, {"INSERT INTO", true}, {"INSERT INTO \"vault", true}, {"INSERT INTO vault.", true},
+        {"INSERT INTO vault (id, note) VALUES (?, ?)", false}, {"INSERT INTO plain_one VALUES (?)", false}, {"INSERT INTO nowhere VALUES (?)", false}, {"SELECT * FROM vault WHERE id = ?", false}, {"UPDATE vault SET note = ?", false}, {"SELECT into_vault, INTOX FROM y", false}, {"", false}};
+    size_t asked = db->query_count;
+    for (size_t i = 0; i < sizeof FILLS / sizeof *FILLS; i++) {
+        if (lyn_db_fills_a_secret(db, FILLS[i].sql) != FILLS[i].secret) fprintf(stderr, "%s\n", FILLS[i].sql);
+        CHECK(lyn_db_fills_a_secret(db, FILLS[i].sql) == FILLS[i].secret, "A statement that fills a secret");
+    }
+    CHECK(lyn_db_exec_script(db, "CREATE TABLE one (secret TEXT); CREATE TABLE pairs (a TEXT, b TEXT); CREATE VIEW renamed AS SELECT secret AS a FROM one; CREATE VIEW starred (k) AS SELECT * FROM one; CREATE VIEW again AS SELECT k AS z FROM starred; CREATE VIEW fine AS SELECT a, COUNT(*) AS n FROM pairs GROUP BY a; CREATE TEMP VIEW for_now (q) AS SELECT * FROM vault"), "tables");
+    static const struct { const char *sql; bool secret; } READS[] = {
+        {"SELECT 1 WHERE (SELECT * FROM one) = ?", true}, {"SELECT 1 WHERE ? IN (SELECT o.* FROM one o)", true}, {"SELECT 1 WHERE ? IN one", true}, {"SELECT 1 WHERE ? in\n\"one\"", true}, {"SELECT 1 WHERE ? IN /* all */ one", true},
+        {"INSERT INTO pairs (a, b) SELECT o.*, ? FROM one o", true}, {"SELECT * FROM one UNION SELECT ?", true}, {"WITH t (k) AS (SELECT * FROM one) SELECT 1 FROM t WHERE k = ?", true}, {"SELECT 1 WHERE (SELECT * /* x */ FROM \"my \"\"vault\") = ?", true}, {"SELECT 'it''s' WHERE (SELECT -- all of it\n * FROM [one]) = ?", true},
+        {"SELECT a FROM renamed WHERE a = ?", true}, {"SELECT k FROM starred WHERE k = ?", true}, {"SELECT z FROM Again WHERE z = ?", true}, {"SELECT q FROM for_now WHERE q = ?", true},
+        {"SELECT * FROM vault WHERE id = ?", false}, {"SELECT v.*, 1 FROM vault v WHERE v.id = ?", false}, {"SELECT COUNT(*) FROM vault WHERE (id * ?) > 2", false}, {"SELECT 1 WHERE (SELECT COUNT( * ) FROM one) = ?", false}, {"SELECT 1 FROM vault WHERE id IN (?, ?)", false}, {"SELECT 1 WHERE ? IN pairs", false}, {"SELECT 1 WHERE (SELECT * FROM pairs) = ?", false},
+        {"SELECT a FROM fine WHERE a = ?", false}, {"SELECT ' (SELECT * FROM one) ' = ?", false}, {"SELECT ? -- (SELECT * FROM one)", false}, {"SELECT ? /* (SELECT * FROM one) */", false}, {"SELECT ? /* never closed (SELECT * FROM one)", false}, {"INSERT INTO pairs SELECT * FROM pairs WHERE a = ?", false}, {"", false}};
+    for (size_t i = 0; i < sizeof READS / sizeof *READS; i++) {
+        bool got = lyn_db_reads_a_secret(db, READS[i].sql);
+        if (got != READS[i].secret) fprintf(stderr, "%s\n", READS[i].sql);
+        CHECK(got == READS[i].secret, "A statement that reads a secret without naming it");
+    }
+    {   /* names without end: hidden, and in no time */
+        LynBuf many;
+        lynbuf_init(&many);
+        lynbuf_puts(&many, "SELECT a");
+        for (int i = 0; i < 50000; i++) lynbuf_puts(&many, ", a");
+        CHECK(lyn_db_reads_a_secret(db, many.data), "More names than anybody writes");
+        lynbuf_free(&many);
+    }
+    CHECK(db->query_count == asked && !lyn_db_fills_a_secret(NULL, FILLS[0].sql) && !lyn_db_reads_a_secret(NULL, READS[0].sql), "Asking about it is no query of the app");
+
+    /* 10. A job's payload is JSON in a table: every byte of a text comes back */
+    char bytes[256];
+    for (int i = 0; i < 256; i++) bytes[i] = (char)i;
+    LynVal *sent = lyn_obj();
+    lyn_obj_set(sent, "file", lyn_strn(bytes, 256));
+    char *stored = lyn_json_stringify(sent);
+    LynVal *row_in = lyn_arr();
+    lyn_arr_push(row_in, lyn_str(stored));
+    LynVal *kept = lyn_db_query_one(db, "SELECT ? AS payload", row_in), *parsed = lyn_json_parse(lyn_obj_get_str(kept, "payload", ""), NULL, 0);
+    const LynVal *file = lyn_obj_get(parsed, "file");
+    CHECK(file && file->type == LYN_STR && file->u.s.len == 256 && memcmp(file->u.s.ptr, bytes, 256) == 0, "Bytes in a payload");
+    lyn_free(sent); lyn_free(row_in); lyn_free(kept); lyn_free(parsed); free(stored);
+
+    /* 11. What a demo and the compiler that builds it can read: app/.env, app/demo/own, tools/bin/c++, tools/lib/x, bin/c++ beside the app */
+    char why[200] = "", base[] = "build/sandbox-XXXXXX", root[PATH_MAX], paths[6][PATH_MAX + 32], demo_dir[PATH_MAX + 32], beside[PATH_MAX + 32], tools[PATH_MAX + 32];
+    if (lyn_sandbox_works(why, sizeof(why))) {
+        CHECK(mkdtemp(base) && realpath(base, root), "a folder");
+        static const char *const DIRS[] = {"app", "app/demo", "tools", "tools/bin", "tools/lib", "bin"}, *const FILES[] = {"app/demo/own", "app/.env", "tools/bin/c++", "tools/lib/x", "bin/c++", "note"};
+        const char *all[6];
+        for (int i = 0; i < 6; i++) { char p[PATH_MAX + 32]; snprintf(p, sizeof(p), "%s/%s", root, DIRS[i]); CHECK(mkdir(p, 0755) == 0, "a folder in it"); }
+        for (int i = 0; i < 6; i++) {
+            snprintf(paths[i], sizeof(paths[i]), "%s/%s", root, FILES[i]);
+            all[i] = paths[i];
+            FILE *f = fopen(paths[i], "w");
+            CHECK(f && fputs("x", f) >= 0 && fclose(f) == 0 && chmod(paths[i], 0755) == 0, "a file in it");
+        }
+        snprintf(demo_dir, sizeof(demo_dir), "%s/app/demo", root);
+        snprintf(beside, sizeof(beside), "%s/bin", root);
+        snprintf(tools, sizeof(tools), "/nowhere:%s/tools/bin", root);
+        char *path_was = lyn_strdup(getenv("PATH") ? getenv("PATH") : "");
+        CHECK(reads_when_confined(demo_dir, NULL, all, 6) == 1, "A demo reads its own folder");
+        CHECK(reads_when_confined(demo_dir, all[2], all, 6) == (1 | 4 | 8), "The compiler reads the demo and what belongs to it");
+        CHECK(reads_when_confined(demo_dir, all[4], all, 6) == (1 | 16), "One in ~/bin gets no access to all of ~, where the app is too");
+        setenv("PATH", tools, 1);
+        CHECK(reads_when_confined(demo_dir, "c++", all, 6) == (1 | 4 | 8), "One that is found in PATH");
+        CHECK(reads_when_confined(demo_dir, "no-such-c++", all, 6) == 1, "One that isn't there");
+        setenv("PATH", path_was, 1);
+        setenv("SDKROOT", root, 1);
+        CHECK(reads_when_confined(demo_dir, "no-such-c++", all, 6) == 1, "SDKROOT around the app opens nothing");
+        setenv("SDKROOT", beside, 1);
+        CHECK(reads_when_confined(demo_dir, "no-such-c++", all, 6) == (1 | 16), "SDKROOT elsewhere is read");
+        unsetenv("SDKROOT");
+        CHECK(reads_when_confined("build/no-such-folder", NULL, all, 6) == -1 && reads_when_confined("build/no-such-folder", "c++", all, 6) == -1, "Without its folder nothing is confined, and it says so");
+        for (int i = 0; i < 6; i++) unlink(paths[i]);
+        for (int i = 5; i >= 0; i--) { char p[PATH_MAX + 32]; snprintf(p, sizeof(p), "%s/%s", root, DIRS[i]); rmdir(p); }
+        CHECK(rmdir(root) == 0, "nothing is left");
+        free(path_was);
+    } else CHECK(*why, "Where nothing can be confined, it says so");
+
+    /* .env: what a value is, and a file that says nothing about where the app runs never starts it as in development */
+    {
+        char dir[] = "build/dotenv-XXXXXX", file[80], cache[80], key_file[120];
+        CHECK(mkdtemp(dir) != NULL, "a folder for .env");
+        snprintf(file, sizeof(file), "%s/.env", dir);
+        snprintf(cache, sizeof(cache), "%s/c", dir);
+        snprintf(key_file, sizeof(key_file), "%s/dev-key", cache);
+        static const struct { const char *text, *value; bool prod; } LINES[] = {
+            {"APP_ENV=production", NULL, true}, {"APP_ENV=\"production\" # live", NULL, true}, {"APP_ENV='production'\t# live", NULL, true}, {"APP_ENV=production # live", NULL, true},
+            {"APP_ENV=production\t# live", NULL, true}, {"\xEF\xBB\xBF" "APP_ENV=production", NULL, true}, {"export APP_ENV=Production\r", NULL, true}, {"LYN_ENV=\nAPP_ENV=production", NULL, true},
+            {"APP_ENV=prod ", NULL, true}, {"LYN_ENV=\"  \"\nAPP_ENV=dev", NULL, true}, {"APP_ENV=prodution", NULL, true}, {"APP_ENV=staging", NULL, true}, {"LYN_ENV=live\nAPP_ENV=development", NULL, true}, {"APP_ENV=developmen", NULL, true},
+            {"APP_ENV=dev", NULL, false}, {"APP_ENV=Local", NULL, false}, {"APP_ENV=test", NULL, false}, {"APP_ENV=\" TESTING \"", NULL, false}, {"APP_ENV=", NULL, false}, {"OTHER=1", NULL, false},
+            {"LYN_ENV=production\nAPP_ENV=development", NULL, true}, {"LYN_ENV=development\nAPP_ENV=production", NULL, false}, {"APP_ENV=development # production", NULL, false}, {"", NULL, false}, {"# APP_ENV=production", NULL, false},
+            {"V=a#b", "a#b", false}, {"V=#fff", "#fff", false}, {"V= # nothing", "", false}, {"V=\"a # b\" # c", "a # b", false}, {"V='a' # it's", "a", false}, {"V=\"say \"hi\" now\"", "say \"hi\" now", false},
+            {"V=\"a\"#b", "\"a\"#b", false}, {"V=\"open", "\"open", false}, {"V=\"\"", "", false}, {"V=\"", "\"", false}, {"V=  two words  ", "two words", false}, {"V=\"  kept  \"", "  kept  ", false}, {"V=a=b", "a=b", false}};
+        for (size_t i = 0; i < sizeof(LINES) / sizeof(*LINES); i++) {
+            CHECK(lyn_write_file_atomic(file, LINES[i].text, strlen(LINES[i].text), 0600), "written");
+            LynEnv e;
+            lyn_env_init_in(&e, dir, cache);
+            CHECK(lyn_env_is_prod(&e) == LINES[i].prod && !e.unreadable, LINES[i].text);
+            if (LINES[i].value) CHECK(strcmp(lyn_env_get(&e, "V", "none"), LINES[i].value) == 0, LINES[i].text);
+            lyn_env_free(&e);
+        }
+        static const char UTF16[] = "\xFF\xFE" "A\0P\0P\0_\0E\0N\0V\0=\0p\0r\0o\0d\0";
+        for (int i = 0; i < 4; i++) { /* not text, a folder, a link to nowhere, and no file at all */
+            unlink(file);
+            CHECK(i == 0 ? lyn_write_file_atomic(file, UTF16, sizeof(UTF16) - 1, 0600) : i == 1 ? mkdir(file, 0700) == 0 : i == 2 ? symlink("nowhere", file) == 0 : true, "made");
+            LynEnv e;
+            char why_not[200] = "";
+            lyn_env_init_in(&e, dir, cache);
+            const bool there = i < 3;
+            CHECK(e.unreadable == there && lyn_env_is_prod(&e) == there && lyn_env_validate_app_key(&e, why_not, sizeof(why_not)) != there && (strstr(why_not, "can't be read") != NULL) == there, "A .env that can't be read is no development");
+            lyn_env_free(&e);
+            if (i == 1) rmdir(file);
+        }
+        unlink(key_file); rmdir(cache);
+        CHECK(rmdir(dir) == 0, "nothing of it is left");
+    }
+
+    /* What Studio shows of an error: without secrets, and 1,000 characters at most */
+    {
+#define M "\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2"
+        LynEnv env;
+        memset(&env, 0, sizeof(env));
+        env.vars = lyn_obj();
+        lyn_obj_set_str(env.vars, "API_TOKEN", "a+b/c d");
+        lyn_obj_set_str(env.vars, "LONG_TOKEN", "a+b/c d and more");
+        lyn_obj_set_str(env.vars, "PIN_KEY", "123");
+        lyn_obj_set_str(env.vars, "KEYS_FOLDER", "/usr/lib");
+        lyn_obj_set_str(env.vars, "PATH_TOKEN", "/no/such/folder");
+        lyn_obj_set_str(env.vars, "APP_NAME", "Little Shop");
+        static const char *const T[][2] = {
+            {"", ""}, {"nothing here", "nothing here"},
+            {"redis://ada:S3cr/et@1@10.0.0.9:6379/0 is down", "redis://" M "@10.0.0.9:6379/0 is down"},
+            {"redis://:S3cr/et@1@h, pg://u:p@h2", "redis://" M "@h, pg://" M "@h2"},
+            {"see https://example.com/a and mail ann@example.com", "see https://example.com/a and mail ann@example.com"},
+            {"host=h password=x;user=y", "host=h password=" M ";user=y"},
+            {"DB_PASSWORD = \"a b\" PassWd='c d', pwd=e&f=1 (pwd=z)", "DB_PASSWORD = " M " PassWd=" M ", pwd=" M "&f=1 (pwd=" M ")"},
+            {"password: is not one, password= ", "password: is not one, password= "},
+            {"password='never closed", "password=" M},
+            {"a+b/c d", M}, {"[a+b/c d and more]", "[" M "]"}, {"q=a%2Bb%2Fc%20d.", "q=" M "."},
+            {"123 of Little Shop", "123 of Little Shop"},
+            {"/usr/lib/x.pem, /no/such/folder", "/usr/lib/x.pem, " M},
+            /* without a scheme, as many clients are given it */
+            {"dial app:S3cr/et@1@cache.internal: refused", "dial " M "@cache.internal: refused"},
+            {"(app:S3cr/et@1@cache.internal:6379/0)", "(" M "@cache.internal:6379/0)"},
+            {"dsn=app:S3cr@db/shop,next", "dsn=" M "@db/shop,next"},
+            {"for ':S3cr@cache'\tand `u:p@h`", "for '" M "@cache'\tand `" M "@h`"},
+            {"jdbc:mysql://u:p@h", "jdbc:mysql://" M "@h"},
+            {"{\"dsn\":\"app:S3cr@db\",\"to\":\"x\"}", "{\"dsn\":\"" M "@db\",\"to\":\"x\"}"},
+            {"{\"to\":\"ann@x.example\"}", "{\"to\":\"ann@x.example\"}"},
+            {"{\"id\":7,\"to\":\"ann@x.example\",\"cc\":[\"bob@x.example\"]}", "{\"id\":7,\"to\":\"ann@x.example\",\"cc\":[\"bob@x.example\"]}"},
+            {"{\"id\":7,\"to\":\"app:pw@host\"}", "{\"id\":7,\"to\":\"" M "@host\"}"},
+            {"to: ann@x.example, npm:@scope/x, @1:2, 12:30 @ home, a:b", "to: ann@x.example, npm:@scope/x, @1:2, 12:30 @ home, a:b"},
+            {"\xC3( \xFF caf\xC3\xA9", "\xEF\xBF\xBD( \xEF\xBF\xBD caf\xC3\xA9"},
+        };
+        for (size_t i = 0; i < sizeof(T) / sizeof(*T); i++) CHECK(masks(&env, T[i][0], T[i][1]), "What is masked");
+        CHECK(masks(NULL, "a+b/c d", "a+b/c d") && masks(&env, NULL, ""), "Without an app, and without a text");
+        static const char *const QUOTED[][2] = {
+            {"dsn=\":secretpw@host\"", "dsn=\"" M "@host\""}, {"dsn=':secretpw@host'", "dsn='" M "@host'"}, {"\":secretpw@host\"", "\"" M "@host\""}, {"{\"dsn\":\":secretpw@host\"}", "{\"dsn\":\"" M "@host\"}"},
+            {"{\"id\":7,\"to\":\"ann@x.example\"}", "{\"id\":7,\"to\":\"ann@x.example\"}"}, {"{\\\"id\\\":7,\\\"to\\\":\\\"ann@x.example\\\"}", "{\\\"id\\\":7,\\\"to\\\":\\\"ann@x.example\\\"}"},
+            {"GET /login?next=%2Freset%3Ftoken%3Dabc failed", "GET /login?next=" M " failed"}};
+        for (size_t i = 0; i < sizeof(QUOTED) / sizeof(*QUOTED); i++) CHECK(masks(NULL, QUOTED[i][0], QUOTED[i][1]), "A quote before the colon, and an address in a message");
+        static const char *const URLS[][2] = {
+            {"/a?page=1#token=x", "/a?page=1#token=x"}, {"/a?api_key=1&x=1&reset%5Ftoken=2", "/a?api_key=" M "&x=1&reset%5Ftoken=" M}, {"/a?token=&b", "/a?token=&b"}, {"/a?X-Api-Key=1;b=2", "/a?X-Api-Key=" M ";b=2"}, {"", ""}, {"?", "?"}, {"?=x&token", "?=x&token"},
+            {"/login?next=/x?token=abc&b=2", "/login?next=" M "&b=2"}, {"/login?next=%2Fx%3Ftoken%3Dabc&b=2", "/login?next=" M "&b=2"}, {"/login?next=%252Fx%253Fa%253D1%2526token%253Dabc&b=2", "/login?next=" M "&b=2"}, {"/login?next=/x?a=1%26token=abc&b=2", "/login?next=" M "&b=2"},
+            {"/login?next=/x?page=2&b=2", "/login?next=/x?page=2&b=2"}, {"/login?next=%2Fx%3Fpage%3D2&b=2", "/login?next=%2Fx%3Fpage%3D2&b=2"}, {"/login?next=100%25&b=2", "/login?next=100%25&b=2"}, {"/login?next=a%&b=2", "/login?next=a%&b=2"}, {"/login?next=%2Ftoken%3Dabc&b=2", "/login?next=%2Ftoken%3Dabc&b=2"}, {"/login?next=/x?token=&b=2", "/login?next=/x?token=&b=2"},
+            {"/login?next=%2525252541", "/login?next=" M}};
+        for (size_t i = 0; i < sizeof(URLS) / sizeof(*URLS); i++) CHECK(url_is(URLS[i][0], URLS[i][1]), "An address without its secrets");
+        /* Long words take no time */
+        static const char *const ODD[][2] = {{"a:", ""}, {"a-", "@"}, {"\":\"", "@"}, {"@", ""}, {"://", "@"}};
+        clock_t t0 = clock();
+        for (size_t i = 0; i < sizeof(ODD) / sizeof(*ODD); i++) {
+            LynBuf w;
+            lynbuf_init(&w);
+            while (w.len < 60000) lynbuf_puts(&w, ODD[i][0]);
+            lynbuf_puts(&w, ODD[i][1]);
+            free(lyn_mask_message(&env, w.data));
+            lynbuf_free(&w);
+        }
+        CHECK(clock() - t0 < 2 * CLOCKS_PER_SEC, "Long words are masked in no time");
+        LynBuf b;
+        lynbuf_init(&b);
+        for (int i = 0; i < 1000; i++) lynbuf_puts(&b, "\xC3\xA9");
+        CHECK(masks(&env, b.data, b.data), "1,000 characters stay");
+        lynbuf_puts(&b, " redis://u:hidden@h");
+        char *cut = lyn_mask_message(&env, b.data), *whole = lyn_mask_secrets(&env, b.data);
+        CHECK(strlen(cut) == 2003 && strcmp(cut + 2000, "\xE2\x80\xA6") == 0, "One more is cut");
+        CHECK(strlen(whole) > 2020 && !strstr(whole, "hidden"), "A job's error is masked and whole");
+        free(cut); free(whole);
+        lynbuf_free(&b);
+        lyn_free(env.vars);
+    }
+
+    /* The next time of a task */
+    {
+        static const char *const ZONES[] = {"UTC", "Europe/Amsterdam", "America/Sao_Paulo", "Australia/Lord_Howe", "Asia/Tokyo"};
+        static const char *const WHEN[] = {"* * * * *", "30 2 * * *", "0 0 * * *", "15 0 * * 1", "59 23 31 * *", "*/7 3-4 * * 0", "0 12 1 * 5", "0 1 5 11 *"};
+        char *was = getenv("TZ") ? lyn_strdup(getenv("TZ")) : NULL;
+        for (int z = 0; z < 5; z++) {
+            setenv("TZ", ZONES[z], 1);
+            tzset();
+            /* around the days on which these zones changed their clocks: March and October 2026, November 2017 (at midnight, in Sao Paulo) */
+            static const int64_t FROM[] = {1774656000, 1792800000, 1508025600 - 86400, 1711800000, 1798761540};
+            for (int f = 0; f < 5; f++) for (int w = 0; w < 8; w++) {
+                int64_t from = FROM[f] + w * 5411, want = next_by_minute(WHEN[w], from, 62);
+                int64_t got = lyn_cron_next(WHEN[w], from);
+                CHECK(want ? got == want : got > from + 61 * 86400, "The next time is the first minute that matches");
+            }
+        }
+        setenv("TZ", "UTC", 1);
+        tzset();
+        CHECK(lyn_cron_next("0 0 29 2 *", 1767225600) == 1835395200, "29 February 2028");
+        clock_t c = clock();
+        CHECK(lyn_cron_next("0 0 31 2 *", 1767225600) == 0 && lyn_cron_next("0 0 30 2 *", 1767225600) == 0, "A day that never comes");
+        CHECK((double)(clock() - c) / CLOCKS_PER_SEC < 1, "is known at once");
+        CHECK(!lyn_cron_valid("4294967297 * * * *") && !lyn_cron_valid("1/2147483647 * * * *") && !lyn_cron_valid("0-4294967300 * * * *") && !lyn_cron_valid("5- * * * *") && !lyn_cron_valid("5/ * * * *") && lyn_cron_valid("0001/9999 * * * *"), "Numbers that no field has");
+        CHECK(lyn_cron_next("not a cron", 1767225600) == 0 && lyn_cron_next("", 1767225600) == 0 && lyn_cron_next("60 * * * *", 1767225600) == 0, "What can't be read has no next time");
+        if (was) setenv("TZ", was, 1); else unsetenv("TZ");
+        tzset();
+        free(was);
+    }
+
+    /* Run now takes the lock against overlapping, and not the scheduler's turn in this minute */
+    {
+        LynSchedule sch;
+        lyn_schedule_init(&sch);
+        lyn_schedule_add(&sch, "a", "* * * * *");
+        lyn_schedule_add(&sch, "a", "* * * * *");
+        size_t at = 9;
+        CHECK(lyn_schedule_take(&sch, 0) && !lyn_schedule_take(&sch, 0) && !lyn_schedule_take(&sch, 2), "One at a time");
+        char *n = lyn_schedule_due(&sch, 1767225600, &at);
+        CHECK(n && at == 1, "The scheduler leaves the one that runs, and takes the other one of the same name");
+        free(n);
+        CHECK(!lyn_schedule_due(&sch, 1767225601, &at), "Nothing else is due");
+        lyn_schedule_release(&sch, 0);
+        lyn_schedule_release(&sch, 2);
+        n = lyn_schedule_due(&sch, 1767225602, &at);
+        CHECK(n && at == 0, "After Run now the task still has its turn in this minute");
+        free(n);
+        lyn_schedule_release(&sch, 0);
+        lyn_schedule_release(&sch, 1);
+        CHECK(!lyn_schedule_due(&sch, 1767225603, &at) && lyn_schedule_take(&sch, 0), "Then not again, and Run now isn't refused for that");
+        lyn_schedule_free(&sch);
+    }
+
+    /* Sent Mail, and the last run of a task */
+    {
+        LynApp *app = calloc(1, sizeof(LynApp));
+        char root[PATH_MAX], p[PATH_MAX + 64];
+        int status = 0;
+        CHECK(getcwd(root, sizeof(root)) != NULL, "a folder");
+        app->paths = calloc(1, sizeof(LynPaths));
+        snprintf(app->paths->cache, sizeof(app->paths->cache), "%.3000s/build/activity-%ld", root, (long)getpid());
+        app->env.vars = lyn_obj();
+        lyn_schedule_init(&app->schedule);
+        lyn_schedule_add(&app->schedule, "a", "* * * * *");
+        snprintf(p, sizeof(p), "%s/mail.log", app->paths->cache);
+        lyn_mkdir_p(app->paths->cache);
+        lyn_mailer_init_log(&app->mailer, p);
+        char on[PATH_MAX + 64];
+        snprintf(on, sizeof(on), "%s/studio/on.json", app->paths->cache);
+        app->env.is_prod = true;
+        lyn_activity_renew(app);
+        CHECK(access(on, F_OK) != 0, "Nobody uses Studio in production");
+        app->env.is_prod = false;
+        lyn_activity_renew(app);
+        CHECK(access(on, F_OK) == 0 && !lyn_activity_run_start(app, 0), "Nor is a run written down by a program that isn't one of lync's commands");
+        CHECK(lyn_mailer_send(&app->mailer, "a@example.com", "b@example.com", "Early", "x", false), "sent");
+        LynVal *v = activity(app, "mail", "", &status);
+        CHECK(lyn_arr_len(lyn_obj_get(v, "messages")) == 0, "A program that isn't one of lync's commands, such as a test, keeps no mail");
+        lyn_free(v);
+        lyn_activity_keep(app);
+        CHECK(lyn_mailer_send(&app->mailer, "a@example.com", "b@example.com", "Hello", "<b>x</b>", true), "sent");
+        v = activity(app, "mail", "", &status);
+        char *id = lyn_strdup(lyn_obj_get_str(lyn_arr_get(lyn_obj_get(v, "messages"), 0), "id", ""));
+        CHECK(lyn_arr_len(lyn_obj_get(v, "messages")) == 1 && strcmp(lyn_obj_get_str(v, "scope", ""), "shared") == 0, "one is kept");
+        lyn_free(v);
+        v = activity(app, "mail/message", id, &status);
+        CHECK(status == 200 && strcmp(lyn_obj_get_str(v, "html", ""), "<b>x</b>") == 0 && lyn_obj_get(v, "text")->type == LYN_NULL, "HTML is under html");
+        lyn_free(v);
+        lyn_mailer_init_none(&app->mailer);
+        lyn_activity_keep(app);
+        CHECK(!lyn_mailer_send(&app->mailer, "a@example.com", "b@example.com", "Nowhere", "x", false), "no mailer");
+        v = activity(app, "mail", "", &status);
+        const LynVal *m = lyn_arr_get(lyn_obj_get(v, "messages"), 0);
+        CHECK(strcmp(lyn_obj_get_str(m, "transport", ""), "none") == 0 && strcmp(lyn_obj_get_str(m, "status", ""), "failed") == 0, "without a mailer it failed");
+        lyn_free(v);
+
+        /* A lock that somebody holds delays a task for a moment only */
+        LynRunMark *mark = lyn_activity_run_start(app, 0);
+        CHECK(mark != NULL, "a run is marked");
+        v = activity(app, "schedules", "", &status);
+        const LynVal *t = lyn_arr_get(lyn_obj_get(v, "tasks"), 0);
+        CHECK(lyn_obj_get_bool(t, "running", false) && lyn_obj_get(t, "lastRun")->type == LYN_NULL && lyn_obj_get(t, "nextRun")->type == LYN_NULL, "it runs, and as its function isn't there it has no next time");
+        lyn_free(v);
+        snprintf(p, sizeof(p), "%s/studio/schedule.lock", app->paths->cache);
+        int fd = open(p, O_RDWR | O_CREAT, 0600);
+        CHECK(fd >= 0 && flock(fd, LOCK_EX) == 0, "somebody has the lock");
+        struct timespec a, b;
+        clock_gettime(CLOCK_MONOTONIC, &a);
+        lyn_activity_run_end(app, mark, 1, NULL);
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        CHECK((b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000 < 3000, "the task isn't held up");
+        close(fd);
+        v = activity(app, "schedules", "", &status);
+        t = lyn_arr_get(lyn_obj_get(v, "tasks"), 0);
+        CHECK(!lyn_obj_get_bool(t, "running", true) && lyn_obj_get(t, "lastRun")->type == LYN_NULL, "that run isn't written down, and is over");
+        lyn_free(v);
+        lyn_activity_run_end(app, lyn_activity_run_start(app, 0), 2.5, "pwd=x");
+        lyn_activity_run_end(app, NULL, 1, NULL);
+        v = activity(app, "schedules", "", &status);
+        t = lyn_obj_get(lyn_arr_get(lyn_obj_get(v, "tasks"), 0), "lastRun");
+        CHECK(lyn_obj_get_double(t, "durationMs", 0) == 2.5 && strcmp(lyn_obj_get_str(t, "error", ""), "pwd=" M) == 0, "the next one is");
+        lyn_free(v);
+        /* Another program that writes its own run down on a busy computer */
+        int ready[2];
+        CHECK(pipe(ready) == 0, "a pipe");
+        pid_t holder = fork();
+        if (holder == 0) {
+            struct timespec hold = {0, 200000000L};
+            int l = open(p, O_RDWR);
+            bool held = l >= 0 && flock(l, LOCK_EX) == 0 && write(ready[1], "1", 1) == 1;
+            nanosleep(&hold, NULL);
+            _exit(held ? 0 : 1);
+        }
+        char one_byte;
+        CHECK(holder > 0 && read(ready[0], &one_byte, 1) == 1, "it has the lock");
+        lyn_activity_run_end(app, lyn_activity_run_start(app, 0), 7.5, NULL);
+        CHECK(waitpid(holder, &status, 0) == holder && status == 0, "for a moment");
+        close(ready[0]);
+        close(ready[1]);
+        v = activity(app, "schedules", "", &status);
+        t = lyn_obj_get(lyn_arr_get(lyn_obj_get(v, "tasks"), 0), "lastRun");
+        CHECK(lyn_obj_get_double(t, "durationMs", 0) == 7.5, "the run is written down after it");
+        lyn_free(v);
+        /* One that this process runs, without a file that says so (its folder can't be used, or nothing is kept) */
+        CHECK(lyn_schedule_take(&app->schedule, 0) && !lyn_schedule_take(&app->schedule, 0), "a task runs once at a time");
+        v = activity(app, "schedules", "", &status);
+        CHECK(lyn_obj_get_bool(lyn_arr_get(lyn_obj_get(v, "tasks"), 0), "running", false), "it is shown as running all the same");
+        lyn_free(v);
+        lyn_schedule_release(&app->schedule, 0);
+        int one = lyn_activity_run_lock(app, 0), two = lyn_activity_run_lock(app, 0);
+        CHECK(one >= 0 && two == -1, "one Run now at a time");
+        close(one);
+        v = activity(app, "mail/clear", "", &status);
+        CHECK(lyn_obj_get_bool(v, "ok", false), "cleared");
+        lyn_free(v);
+        v = activity(app, "mail/message", id, &status);
+        CHECK(status == 404, "and gone");
+        lyn_free(v);
+        free(id);
+        lyn_mailer_free(&app->mailer);
+        lyn_schedule_free(&app->schedule);
+        char *argv[] = {"rm", "-r", app->paths->cache, NULL};
+        pid_t pid = fork();
+        if (pid == 0) { execvp("rm", argv); _exit(127); }
+        waitpid(pid, &status, 0);
+        app->paths->cache[0] = 0;
+        CHECK(lyn_activity_run_lock(app, 0) == -2 && !lyn_activity_run_start(app, 0), "Without a cache folder there is no lock and no mark");
+        lyn_free(app->env.vars);
+        free(app->paths);
+        free(app);
+    }
+
+    /* The address of a visitor, behind a proxy or not; one that isn't known is nobody's, and no proxy's */
+    {
+        static const char *const T[][4] = {
+            {"203.0.113.5", "10.0.0.1", "", "203.0.113.5"}, {"127.0.0.1", "203.0.113.5, 10.0.0.2", "127.0.0.1, 10.0.0.2", "203.0.113.5"},
+            {"127.0.0.1", NULL, "127.0.0.1", "127.0.0.1"}, {"", "127.0.0.1", "127.0.0.1", ""}, {NULL, NULL, "", ""}, {"", "203.0.113.5", "*", ""},
+            {"127.0.0.1", "10.0.0.9, 10.0.0.2 ,, ", "127.0.0.1, 10.0.0.2, 10.0.0.9", "10.0.0.9"}, {"127.0.0.1", " , ", "127.0.0.1", "127.0.0.1"}, {"127.0.0.1", "1.1.1.1 , 203.0.113.5", "127.0.0.1", "203.0.113.5"}};
+        static const char *const BY[][2] = {{"203.0.113.5", "203.0.113.5"}, {"203.0.113.5:4711", "203.0.113.5"}, {"::ffff:203.0.113.5", "203.0.113.5"}, {"2001:db8:1:2:3::9", "2001:db8:1:2::/64"}, {"[2001:db8:1:2::1]:80", "2001:db8:1:2::/64"},
+            {"[2001:DB8:1:2::7]", "2001:db8:1:2::/64"}, {"fe80::1%en0", "fe80::/64"}, {"::1", "::/64"}, {"unknown", "unknown"}, {"", "?"}, {NULL, "?"}, {"[", "["}};
+        for (size_t i = 0; i < sizeof(BY) / sizeof(*BY); i++) {
+            char by[64];
+            lyn_visitor_key(BY[i][0], by);
+            CHECK(strcmp(by, BY[i][1]) == 0, by);
+        }
+        /* a visitor writes a long list himself: what the proxy added at its end counts */
+        LynBuf many;
+        lynbuf_init(&many);
+        for (int i = 0; i < 200; i++) lynbuf_puts(&many, "198.51.100.1, ");
+        lynbuf_puts(&many, "203.0.113.5");
+        char *who = lyn_resolve_client_ip("127.0.0.1", many.data, "127.0.0.1");
+        CHECK(strcmp(who, "203.0.113.5") == 0, who);
+        free(who);
+        lynbuf_free(&many);
+        for (size_t i = 0; i < sizeof(T) / sizeof(*T); i++) {
+            char *ip = lyn_resolve_client_ip(T[i][0], T[i][1], T[i][2]);
+            CHECK(strcmp(ip, T[i][3]) == 0, ip);
+            free(ip);
+        }
+    }
+
+    /* A page that follows a table hears of what is written in it */
+    {
+        LynVal *seen = lyn_arr();
+        LynDb *d = lyn_db_open(":memory:");
+        lyn_free(lyn_db_query(d, "CREATE TABLE prices (id INTEGER PRIMARY KEY, n INTEGER)", NULL));
+        lyn_db_set_hook(d, note_table, seen);
+        lyn_free(lyn_db_query(d, "INSERT INTO prices VALUES (1, 2) ON CONFLICT(id) DO UPDATE SET n = excluded.n", NULL));
+        lyn_free(lyn_db_query(d, "UPDATE prices SET n = 3", NULL));
+        char *all = lyn_json_stringify(seen);
+        CHECK(strcmp(all, "[\"prices\",\"prices\"]") == 0, all);
+        free(all);
+        lyn_db_close(d);
+        lyn_free(seen);
+    }
+
+    /* Without its table a session isn't kept, the Admin Console's own sign-in excepted */
+    {
+        LynDb *d = lyn_db_open(":memory:");
+        for (int console = 0; console < 2; console++) {
+            LynSession one, two;
+            lyn_session_init(&one, "app", "a secret of sixteen or more", false);
+            lyn_session_use_store(&one, d);
+            lyn_session_set(&one, console ? "_lyn_admin_mark" : "cart", lyn_str("kept"));
+            char *header = lyn_session_cookie_header(&one);
+            CHECK(header && strchr(header, '='), "a cookie goes out");
+            char *value = lyn_strdup(strchr(header, '=') + 1);
+            value[strcspn(value, ";")] = 0;
+            lyn_session_init(&two, "app", "a secret of sixteen or more", false);
+            lyn_session_use_store(&two, d);
+            CHECK(lyn_session_load(&two, value) == (console == 1), console ? "the console's sign-in is found" : "another session isn't kept in memory");
+            free(value); free(header);
+            lyn_session_free(&one); lyn_session_free(&two);
+        }
+        lyn_db_close(d);
+    }
 
     lyn_db_close(db);
     printf("PASS: %d/%d core & security checks passed!\n", g_pass, g_pass);

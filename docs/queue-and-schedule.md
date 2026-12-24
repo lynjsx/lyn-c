@@ -23,6 +23,7 @@ LynVal *write_letters(const LynVal *payload, int64_t job_id, const char *lease) 
 
 - The third value of `queue_push` is the priority: a higher number goes first. The fourth is the account whose job it is.
 - `lyn_throw` makes the job fail. It is tried 3 times, with 10 and then 20 seconds between. After that it is `dead`.
+- A job whose data can't be read any more, because its row was damaged or changed by hand, fails without your function being called.
 - A job can run twice, for example after a crash. Write it so that this does no harm.
 - A job has 300 seconds; every `queue_progress` starts them anew.
 
@@ -41,7 +42,9 @@ LynVal *api_letters_later(void) {
 ## What is in the queue
 
 `queue_get(id)` gives a job to the account it belongs to, and to admins: `status`, `progress`, `progress_msg`, `result`,
-`last_error`.
+`last_error`. What went wrong is in `last_error` when you wrote it for the page, with `lyn_throw` and a status from 400 to 499
+(`lyn_throw(422, "Line 7 has no price")`). For everything else it says only `The job failed`: a reason may quote an address, a
+password or somebody's data. [Studio](studio.md#activity) and the terminal have it.
 
 ```c
 // ui/pages/joblist.lync
@@ -81,7 +84,13 @@ Minute, hour, day, month, day of the week: 8:30 from Monday to Friday, in the ti
 | `*/15 * * * *` | every 15 minutes |
 | `0 9 1 * *` | at 9:00 on the first of the month |
 
-`lync schedule:list` shows them. Each server runs the schedule: with two servers, a function runs twice.
+A time that can't be read (`61 * * * *`, or a month that isn't there) doesn't stop the app: the server and `lync check` name the
+file and the line, Studio shows it at the task, and that function doesn't run. The others do.
+
+A function that crashes ends the server's worker, and another one starts. That one doesn't run the function again in the
+same minute, and [waits a little](deploying.md#3-keep-it-running) before it runs jobs and scheduled functions again.
+
+`lync schedule:list` shows them, and [Studio](studio.md#activity) when each runs next and how it went; **Run now** runs one at once. Each server runs the schedule: with two servers, a function runs twice.
 
 ## Long jobs
 

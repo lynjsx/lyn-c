@@ -31,6 +31,8 @@ typedef struct {
     bool        guarded;          /* says who may call it */
     LynProto    proto;
     LynVal     *anns;
+    LynVal     *callers;          /* functions: the components that call it from the browser, or NULL */
+    const char *doc;              /* the first line of the comment above it, or "" */
 } LynDecl;
 
 typedef struct LynModule {

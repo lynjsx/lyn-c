@@ -45,7 +45,9 @@ request: don't free them. `NULL` is fine where a `LynVal *` is taken.
 | `req_method()`, `req_path()` | `GET`, `/teas` |
 | `req_body()` | JSON, or the fields of a form |
 | `req_files()` | [files of a form](forms.md#files) |
-| `lyn_throw(status, message)` | fail; write `return` after it |
+| `lyn_throw(status, message)` | fail; write `return` after it. With 500 or more the terminal names the file and the line |
+| `lyn_throw_at(status, message, file, line)` | the same, with a place that you name: that of a helper's caller |
+| `lyn_throw_invalid(checked)` | fail with 422 and what `lyn_validate` found; the Admin Console shows each message beside its field |
 | `is_dev()` | a request from this computer while developing, [not through a tunnel](security.md#while-developing) |
 
 ## Database
@@ -103,11 +105,20 @@ Outside `@Init`, `app` is `lyn_cur_rc()->app`.
 |---|---|
 | `cache_get(key)`, `cache_set(key, value, seconds)`, `cache_del(key)` | `cache_get` is `NULL` when it isn't there |
 | `mail_send(to, subject, text)` | was it sent? |
-| `storage_put(path, data, length)`, `storage_get(path, &length)`, `storage_del(path)` | files in `data/storage` |
+| `storage_put(path, data, length)`, `storage_get(path, &length)`, `storage_del(path)` | files in `storage/` |
 | `storage_url(path, seconds)` | an address that works for so long |
 | `date_today()`, `date_add(date, days)` | `2026-12-30` |
 | `lyn_fmt_money_sym(4.5, "$")`, `lyn_fmt_php(4.5)` | `$4.50`, `₱4.50` |
 | `lyn_fmt_money_cents(450, text, size)` | `4.50`, from cents |
+
+## Admin Console
+
+[Guide](admin.md#tabs)
+
+| | |
+|---|---|
+| `admin_group(name, icon, order, description)` | how a tab looks |
+| `admin_register((LynAdminItem){ .id = "...", .run = function })` | a plain C function in the console |
 
 ## Values
 

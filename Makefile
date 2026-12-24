@@ -1,7 +1,7 @@
 # Lyn C: make, make test, make coverage, make check-demos, make clean; with SAN=1 everything is built with sanitizers in build/asan
 CC        ?= cc
 SDK_INC   := $(shell xcrun --show-sdk-path 2>/dev/null)/usr/include
-CFLAGS    := -O2 -std=c11 -Wall -Wextra -Wno-unused-parameter -Iinclude -Isrc $(if $(wildcard $(SDK_INC)/sqlite3.h),-I$(SDK_INC),)
+CFLAGS    := -O2 -std=c11 -Wall -Wextra -Werror=implicit-function-declaration -Wno-unused-parameter -Iinclude -Isrc $(if $(wildcard $(SDK_INC)/sqlite3.h),-I$(SDK_INC),)
 LDFLAGS   := -lsqlite3 -lm -lpthread -ldl
 CFLAGS    += $(shell echo 'int x;' | $(CC) -Werror -Wno-format-truncation -xc -c -o /dev/null - 2>/dev/null && echo -Wno-format-truncation)
 
@@ -21,7 +21,7 @@ endif
 C_SRCS    := $(filter-out src/main.c,$(wildcard src/*.c))
 C_OBJS    := $(patsubst src/%.c,$(O)/obj/%.o,$(C_SRCS)) $(O)/obj/lyn_runtime_files.o
 C_HDRS    := $(wildcard src/*.h include/*.h)
-RUNTIME   := $(sort $(shell find runtime/dist runtime/kit runtime/new runtime/studio runtime/admin -type f ! -name .DS_Store)) include/lyn.h $(wildcard src/*.h)
+RUNTIME   := $(sort $(shell find runtime/dist runtime/kit runtime/new runtime/ui runtime/port -type f ! -name .DS_Store)) include/lyn.h $(wildcard src/*.h)
 
 UNAME_S   := $(shell uname -s)
 COMMA     := ,

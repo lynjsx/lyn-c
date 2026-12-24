@@ -43,6 +43,10 @@ LynVal *place_tea_order(const char *name, int count) {
 
 `required`, `min` and `disabled` help the visitor. They guard nothing: the server function checks again.
 
+What a visitor typed or chose in an `<input>` or `<textarea>` before the page's JavaScript ran stays when it starts; the next
+re-render of that markup shows the state again, so give the field a handler that stores what it holds. A `<select>` shows the state
+from the start.
+
 A field gives text. Where a number is needed, write `Number(e.target.value)`.
 
 ## What an event knows

@@ -338,11 +338,9 @@ void lyn_app_bootstrap(LynApp *app) {
     const char *chs[] = { "projects","columns","sprints","tasks","users","task_comments","task_attachments","activities","job:*",NULL };
     for (int i = 0; chs[i]; i++) lyn_live_allow_channel(&app->live, chs[i], "auth");
 
-    /* Mail log in data/mail.log */
-    char mlog[512];
-    snprintf(mlog, sizeof(mlog), "%s/data/mail.log", app->root_dir);
+    /* The demo never sends mail: it goes to .lyn-cache/mail.log, whatever .env says */
     lyn_mailer_free(&app->mailer);
-    lyn_mailer_init_log(&app->mailer, mlog);
+    lyn_mailer_init_log(&app->mailer, app->paths->mail_log);
 
     /* Cron schedule definitions */
     lyn_schedule_add(&app->schedule, "prune-live-events", "0 * * * *");

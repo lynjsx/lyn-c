@@ -38,12 +38,20 @@ Lyn checks what comes in from the browser, and its own code is tested with Addre
 has: a buffer that is too small, a `NULL`. Use `lyn_fmt`, lists and objects instead of `char[]` and `strcpy`. When the app
 crashes, the server starts again by itself.
 
+## Who sees an error
+
+What `lyn_throw` says is for whoever asked, so write it for them. With a status of 500 or more, the terminal also has the file and
+the line of that `lyn_throw`, and the JSON of a server function or an endpoint has them (`file`, `line`) for
+[a browser on this computer](#while-developing) while developing. The page of an app that doesn't compile shows your source to that
+browser only: whoever comes through a tunnel, a proxy or the network gets a plain page. In what a `lyn_throw` with 500 or more says,
+in statements that failed and in the terminal, passwords and the values of secret settings are masked.
+
 ## Signing in
 
 Name the table in `lyn.json`:
 
 ```json
-{ "name": "Shop", "database": "data/shop.sqlite", "auth": { "table": "users" } }
+{ "name": "Shop", "database": "database/app.sqlite", "auth": { "table": "users" } }
 ```
 
 Then every request looks the account up again: a deleted account is signed out, a changed role counts at once, and a changed
@@ -58,7 +66,7 @@ Studio, reloading, the Admin Console without a sign-in and `is_dev()` are only f
 anywhere, so Lyn reads what it says about them:
 
 - Every address in `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`,
-  `Fly-Client-IP` and `Forwarded` has to be this computer's, and so has the name in `X-Forwarded-Host`.
+  `Fly-Client-IP` and `Forwarded` has to be this computer's, and so has the name in `X-Forwarded-Host` and in the `host=` of `Forwarded`.
 - A proxy that sends `Via` or `X-Forwarded-...` but no address is refused.
 - `TRUSTED_PROXIES` changes nothing about it.
 
@@ -87,7 +95,9 @@ TRUSTED_PROXIES=127.0.0.1
 ```
 
 **`serve` runs in development unless `LYN_ENV` (or `APP_ENV`) is `production`.** In production it doesn't start without
-`APP_KEY`, and Studio and reloading are off. Keep `.env` out of git.
+`APP_KEY`, and Studio and reloading are off. Keep `.env` out of git. When `.env` is there and
+can't be read, the server doesn't start: without it, it would run in development. A name that Lyn doesn't know (`APP_ENV=prodution`)
+counts as production too, and the server says so.
 
 Put a web server in front for TLS and for slow or very many visitors: Lyn speaks HTTP/1.1 without TLS.
 
