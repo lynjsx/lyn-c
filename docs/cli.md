@@ -18,7 +18,7 @@
 | `lync ui:add <Name> [dir]` | copy one into the app |
 | `lync service:keygen` | keys for signed requests between services |
 | `lync split:plan [dir]` | functions with `@Service` |
-| `lync clear [dir]` | delete `.lyn-cache` |
+| `lync clear [dir]` | delete what was compiled: `.lyn-cache`, or what Lyn made in [another cache folder](project-structure.md#lynjson); never a file of the app |
 | `lync lsp` | mistakes while typing, for editors |
 | `lync version` | its version |
 

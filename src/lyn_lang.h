@@ -9,5 +9,9 @@
 #define LYN_EXT_SHORT      "." LYN_EXT_SHORT_NAME
 #define LYN_SRC_EXT    ".c"
 #define LYN_TOOL       "lync"
+#define LYN_BOOTSTRAP  1       /* lyn.json has "bootstrap" */
+/* What the compiler writes in the cache folder (lyn_clear.c says how to read it). A new name there belongs in this list:
+ * `clear` deletes nothing else in a folder that the app shares with others. */
+#define LYN_CACHE_NAMES "bin/app_#.*", "bin/new_%_#.*", "gen/mod_%.c", "gen/lyn_manifest.c", "sdk/lyn.h", "sdk/lyn_*.h"
 
 #endif

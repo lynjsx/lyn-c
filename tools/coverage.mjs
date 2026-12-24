@@ -7,7 +7,7 @@ import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dirname, '..'), COV = path.join(ROOT, 'build/cov');
 /** What Studio, the Admin Console and the project layout are made of */
-const TOOLS = ['lyn_activity.c', 'lyn_admin.c', 'lyn_admin_rbac.c', 'lyn_devtools.c', 'lyn_project.c', 'lyn_sandbox.c', 'lyn_studio.c', 'lyn_studio_ui.c'];
+const TOOLS = ['lyn_activity.c', 'lyn_admin.c', 'lyn_admin_rbac.c', 'lyn_clear.c', 'lyn_devtools.c', 'lyn_project.c', 'lyn_sandbox.c', 'lyn_studio.c', 'lyn_studio_ui.c'];
 /** The least of all lines, in percent; a little below what the tests reach without a Chrome (2026-12: 98.11 and 99.05). Raise them,
  *  don't lower them. */
 const MIN = { all: 97.9, tools: 98.9 };

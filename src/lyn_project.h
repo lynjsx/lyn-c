@@ -34,7 +34,12 @@ void    lyn_c_helper_files(const LynPaths *p, LynVal *out_paths);
 LynVal *lyn_app_graph(const char *root_dir, const LynVal *config);
 /* {files, problems:[{message, file, line, column}]}: what `lync check` finds before the C compiler runs */
 LynVal *lyn_project_check(const char *root_dir);
-bool    lyn_app_clear(const char *root_dir);          /* deletes the compiled files */
+/* The cache folder (lyn_clear.c). clear deletes what Lyn made there, and never anything of the app: when the folder is the
+ * app's own or has something of it, or a file can't be deleted, it gives false and says why. */
+bool    lyn_app_clear(const char *root_dir, char *why, size_t cap);
+/* Is the cache folder one of the app's own? what: "the app itself", or "the app's ui"; may be NULL */
+bool    lyn_cache_holds(const LynPaths *p, char *what, size_t cap);
+bool    lyn_cache_made(const char *rel);              /* a path below the cache folder: is it a name that Lyn gives? */
 bool    lyn_delete_tree(const char *path);            /* a file, or a folder with what is in it; links aren't followed */
 /* ext: "lync", "lc", or NULL for the usual one */
 bool    lyn_app_scaffold_new(const char *target_dir, const char *ext, char *err, size_t cap);
