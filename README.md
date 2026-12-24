@@ -3,6 +3,8 @@
 Write web pages in C with JSX. The C compiler of your system makes machine code of them for the server; the parts that react to
 clicks also become a little JavaScript.
 
+**[Lyn C on lynjsx.com](https://lynjsx.com/c)** · [Guides](https://lynjsx.com/c/docs) · [Live demos](https://lynjsx.com/c/demo)
+
 ```c
 LynNode Tickets(void) {
     int price = 25;
