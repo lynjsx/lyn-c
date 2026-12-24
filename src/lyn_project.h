@@ -39,7 +39,7 @@ LynVal *lyn_project_check(const char *root_dir);
 bool    lyn_app_clear(const char *root_dir, char *why, size_t cap);
 /* Is the cache folder one of the app's own? what: "the app itself", or "the app's ui"; may be NULL */
 bool    lyn_cache_holds(const LynPaths *p, char *what, size_t cap);
-bool    lyn_cache_made(const char *rel);              /* a path below the cache folder: is it a name that Lyn gives? */
+bool    lyn_cache_made(const char *cache, const char *rel); /* is the file at rel, below the cache folder, one that Lyn made? By its name */
 bool    lyn_delete_tree(const char *path);            /* a file, or a folder with what is in it; links aren't followed */
 /* ext: "lync", "lc", or NULL for the usual one */
 bool    lyn_app_scaffold_new(const char *target_dir, const char *ext, char *err, size_t cap);

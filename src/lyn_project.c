@@ -462,7 +462,7 @@ static void clean_cache(const char *cache) {
         char p[PATH_MAX + 300];
         struct stat st;
         snprintf(p, sizeof(p), "bin/%s", de->d_name);
-        if (!lyn_cache_made(p)) continue; /* the folder may be the app's own, too */
+        if (!lyn_cache_made(cache, p)) continue; /* the folder may be the app's own, too */
         snprintf(p, sizeof(p), "%s/%s", dir, de->d_name);
         if (lstat(p, &st) == 0 && S_ISREG(st.st_mode) && now - st.st_mtime > 7 * 86400) unlink(p);
     }

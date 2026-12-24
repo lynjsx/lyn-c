@@ -9,6 +9,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,7 +21,8 @@
  * What Lyn makes there
  * ========================================================================= */
 
-/* A name: # is a hash (16 or more hex digits), % a number, * any text. One that ends in / is a folder with all in it. */
+/* A name: # is a hash (16 or more hex digits), % a number, * any text. One that ends in / is a folder with all in it.
+ * After a \n is what such a file begins with, where the name alone could be another's. */
 static const char *const NAMES[] = {
     LYN_CACHE_NAMES,
     "data/#.cache", "mail.log", "dev-key", "remote-ui-#.json", "studio-demos/",
@@ -36,7 +38,7 @@ static bool half_written(const char *end) {
 /* above: is it a folder that such names are in? */
 static bool like(const char *name, const char *rel, bool above) {
     for (;;) {
-        if (above ? !*rel && *name == '/' && name[1] : !*name) return above || !*rel || half_written(rel);
+        if (above ? !*rel && *name == '/' && name[1] : !*name || *name == '\n') return above || !*rel || half_written(rel);
         if (*name == '#' || *name == '%') {
             size_t n = strspn(rel, *name == '#' ? "0123456789abcdef" : "0123456789");
             if (n < (*name == '#' ? 16u : 1u)) return false;
@@ -51,17 +53,29 @@ static bool like(const char *name, const char *rel, bool above) {
     }
 }
 
-static bool any_like(const char *rel, bool folder, bool above) {
+static bool begins(const char *cache, const char *rel, const char *with) {
+    char path[PATH_MAX], text[100];
+    size_t n = strlen(with);
+    int fd = n <= sizeof(text) && snprintf(path, sizeof(path), "%s/%s", cache, rel) < (int)sizeof(path) ? open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) : -1;
+    bool same = fd >= 0 && read(fd, text, n) == (ssize_t)n && memcmp(text, with, n) == 0;
+    if (fd >= 0) close(fd);
+    return same;
+}
+
+static bool any_like(const char *cache, const char *rel, bool folder, bool above) {
     char with[PATH_MAX];
     if (folder && !above) {
         if (snprintf(with, sizeof(with), "%s/", rel) >= (int)sizeof(with)) return false;
         rel = with;
     }
-    for (int i = 0; NAMES[i]; i++) if (like(NAMES[i], rel, above)) return true;
+    for (int i = 0; NAMES[i]; i++) {
+        const char *text = strchr(NAMES[i], '\n');
+        if (like(NAMES[i], rel, above) && (above || !text || begins(cache, rel, text + 1))) return true;
+    }
     return false;
 }
 
-bool lyn_cache_made(const char *rel) { return any_like(rel, false, false); }
+bool lyn_cache_made(const char *cache, const char *rel) { return any_like(cache, rel, false, false); }
 
 /* =========================================================================
  * What of the app is there
@@ -151,8 +165,8 @@ static bool delete_made(const char *cache, const char *rel, char *bad) {
         if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
         if (snprintf(r, sizeof(r), "%s%s%s", rel, *rel ? "/" : "", de->d_name) >= (int)sizeof(r) || snprintf(p, sizeof(p), "%s/%s", cache, r) >= (int)sizeof(p) || lstat(p, &st) != 0) continue;
         bool folder = S_ISDIR(st.st_mode);
-        if (any_like(r, folder, false)) ok = delete_tree(p, 0, true, bad) && ok;
-        else if (folder && any_like(r, true, true)) ok = delete_made(cache, r, bad) && ok;
+        if (any_like(cache, r, folder, false)) ok = delete_tree(p, 0, true, bad) && ok;
+        else if (folder && any_like(cache, r, true, true)) ok = delete_made(cache, r, bad) && ok;
     }
     closedir(dp);
     if (*rel) rmdir(dir); /* only when it is empty */
