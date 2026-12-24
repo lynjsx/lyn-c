@@ -1,0 +1,53 @@
+// @Namespace("app.pages")
+#include "lyn.h"
+
+// Who is signed in: every statement below asks for it, so nobody sees or changes the projects of somebody else
+static LynVal *me(void) { return lyn_obj_get(auth_user(), "id"); }
+
+static LynVal *my_projects(void) {
+    return db_query("SELECT id, name, created_at FROM projects WHERE user_id = ? ORDER BY id DESC", lyn_arr1(me()));
+}
+
+// @Auth
+LynNode Projects(void) {
+    LynVal *list = state(my_projects());
+    LynVal *name = state("");
+    LynVal *error = state("");
+    Page_title("Projects");
+    return (
+        <section>
+            <h1>Your projects</h1>
+            <form onSubmit={async (e) => {
+                e.preventDefault();
+                try { list = await add_project(name); name = ""; error = ""; } catch (err) { error = err.message; }
+            }}>
+                <label>Name <input type="text" name="name" required value={name} onInput={(e) => { name = e.target.value; }} /></label>
+                <button type="submit">Add</button>
+            </form>
+            {error !== "" ? <p role="alert">{error}</p> : null}
+            {list.length === 0 ? <p>None yet.</p> : null}
+            <ul>
+                {list.map((p) => (
+                    <li key={p.id}>{p.name}{" "}
+                        <button type="button" onClick={async () => { try { list = await delete_project(p.id); error = ""; } catch (err) { error = err.message; } }}>Delete</button>
+                    </li>
+                ))}
+            </ul>
+            <p><a href="/dashboard">Dashboard</a></p>
+        </section>
+    );
+}
+
+// @Auth
+// @RateLimit(60, 60)
+LynVal *add_project(const char *name) {
+    if (!*name || strlen(name) > 200) { lyn_throw(422, "A project has a name of up to 200 characters"); return NULL; }
+    if (db_exec("INSERT INTO projects (user_id, name) VALUES (?, ?)", lyn_arr2(me(), lyn_str(name))) != 1) { lyn_throw(500, "The project wasn't added"); return NULL; }
+    return my_projects();
+}
+
+// @Auth
+LynVal *delete_project(int64_t id) {
+    if (db_exec("DELETE FROM projects WHERE id = ? AND user_id = ?", lyn_arr2(lyn_int(id), me())) != 1) { lyn_throw(404, "You have no such project"); return NULL; }
+    return my_projects();
+}

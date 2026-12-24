@@ -19,13 +19,13 @@ fs.rmSync(fresh, { recursive: true, force: true });
 const made = await run(['new', fresh]);
 check(made.code === 0, 'lync new', made.out);
 same(fs.readdirSync(fresh, { recursive: true }).filter(f => fs.statSync(path.join(fresh, f)).isFile()).sort(), [
-  '.env', '.gitignore', 'app/boot.c', 'database/migrations/.gitkeep', 'lyn.json', 'public/style.css',
-  'ui/components/tickets.lync', 'ui/pages/index.lync', 'ui/pages/layout.lync',
+  '.env', '.gitignore', 'app/boot.c', 'database/migrations/.gitkeep', 'database/migrations/2026_01_01_000001_create_users.sql', 'lyn.json', 'public/style.css',
+  'ui/account.lync', 'ui/components/tickets.lync', 'ui/pages/dashboard.lync', 'ui/pages/index.lync', 'ui/pages/layout.lync', 'ui/pages/login.lync', 'ui/pages/notfound.lync', 'ui/pages/register.lync',
 ], 'a new app has the standard layout and nothing else');
 const written = JSON.parse(fs.readFileSync(path.join(fresh, 'lyn.json'), 'utf8'));
 same(written, {
   name: 'My Tea Shop', sources: ['ui'], pages: 'ui/pages', components: 'ui/components', extension: 'lync', public: 'public', cache: '.lyn-cache',
-  navigation: 'spa', bootstrap: 'app/boot.c', database: 'database/app.sqlite', migrations: 'database/migrations', port: 8080,
+  navigation: 'spa', bootstrap: 'app/boot.c', database: 'database/app.sqlite', migrations: 'database/migrations', auth: { table: 'users' }, port: 8080,
 }, 'its lyn.json has every standard key');
 const documented = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs/project-structure.md'), 'utf8').match(/```json\n([^]*?)```/)[1]);
 same({ ...documented, name: '' }, { ...written, name: '' }, 'docs/project-structure.md shows the same');
@@ -33,7 +33,7 @@ const env = fs.readFileSync(path.join(fresh, '.env'), 'utf8');
 check(/^APP_KEY=[0-9a-f]{64}$/m.test(env) && /^APP_NAME="My Tea Shop"$/m.test(env) && /^APP_ENV=development$/m.test(env), 'its .env has a random key, the name and the environment', env.replace(/APP_KEY=.*/, 'APP_KEY=...'));
 check((fs.statSync(path.join(fresh, '.env')).mode & 0o077) === 0, 'nobody else on the computer reads .env');
 const ignored = fs.readFileSync(path.join(fresh, '.gitignore'), 'utf8').split('\n');
-check(['.env', '.lyn-cache/', 'storage/', 'database/*.sqlite'].every(l => ignored.includes(l)), 'git leaves secrets, the cache, uploads and the database out', ignored);
+check(['.env', '.lyn-cache/', '/storage/', '*.sqlite'].every(l => ignored.includes(l)), 'git leaves secrets, the cache, uploads and the database out', ignored);
 const second = path.join(TMP, 'my-tea-shop-2');
 fs.rmSync(second, { recursive: true, force: true });
 await run(['new', second]);

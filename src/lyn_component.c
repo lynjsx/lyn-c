@@ -1300,7 +1300,8 @@ static void res(Res *r, Nd *n) {
                 }
                 if (a->a) { res(r, a->a); if (a->a->fl & F_MARK) { err(cx, a->a->s, "SYNTAX", "Markup can't be the value of an attribute. Put it between the tags"); return; } take_fl(a, a->a); n->fl |= a->fl; n->loc |= a->loc; }
                 if (!comp && a->a && a->a->k == N_STR) { char *u = lyn_safe_attr_url(a->str, a->a->str); static const char *const U[] = {"href", "src", "action", "formaction", "poster", "srcset", NULL};
-                    if (has(U, a->str) && strcmp(u, a->a->str) != 0) err(cx, a->s, "URL", "%s can't go to this address: it would run as code", a->str); free(u); }
+                    if (has(U, a->str) && strcmp(u, a->a->str) != 0) err(cx, a->s, "URL", "%s can't go to this address: it would run as code", a->str);
+                    free(u); }
             }
             static const char *const RAW[] = {"script", "style", "textarea", "title", NULL};
             for (int i = 0; i < n->n; i++) {

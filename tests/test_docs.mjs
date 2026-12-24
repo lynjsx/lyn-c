@@ -27,7 +27,7 @@ for (const f of docs) {
   }
   const told = text.replace(/`[A-Z][A-Z_]+`/g, '').replace(/```(?!c\n|c kit\n)\w*\n[^]*?```/g, '');
   same([...new Set(told.match(/\b(?:lyn|db|req|auth|session|cache|mail|storage|live|queue|Page|date|context|Page)_[a-z]\w*(?=\(|`)/g) || [])].filter(c => !new RegExp(`\\b${c}\\b`).test(headers) && c !== 'lyn_app_bootstrap' && !text.includes(` ${c}(void)`) && !text.includes(`"${c}"`)), [], `${f}: every call exists`);
-  same([...new Set([...text.matchAll(/(?:^|[`/ ])lync (new|[a-z]+:[a-z]+|serve|check|list|lsp|build|test|migrate|clear|compile|version)\b/gm)].map(m => m[1]))].filter(c => !read('src/main.c').includes(`strcmp(cmd, "${c}")`)), [], `${f}: every command exists`);
+  same([...new Set([...text.matchAll(/(?:^|[`/ ])lync (new|[a-z]+:[a-z]+|serve|check|list|lsp|build|test|dev|migrate|clear|compile|version)\b/gm)].map(m => m[1]))].filter(c => !read('src/main.c').includes(`{"${c}", `)), [], `${f}: every command exists`);
   same([...new Set(text.match(/\b(?:LYN|APP|MAIL|SMTP|REDIS|CACHE|TRUSTED)_[A-Z0-9_]+\b/g) || [])].filter(c => !source.includes(`"${c}"`)), [], `${f}: every setting exists`);
   if (f !== 'docs/upgrading.md') same([...new Set([...text.matchAll(/(?:^|[`/ ])@([A-Z]\w+)/gm)].map(m => m[1]))].filter(a => !notes.has(a)), [], `${f}: every annotation exists`);
   for (const [, to, at] of text.matchAll(/\]\(([^)#:]*)#([^)]+)\)/g)) check(read(to ? path.join(path.dirname(f), to) : f).split('\n').some(l => /^#+ /.test(l) && l.replace(/^#+ /, '').toLowerCase().replace(/[^a-z0-9 -]/g, '').replaceAll(' ', '-') === at), `${f}: link to ${to}#${at}`);

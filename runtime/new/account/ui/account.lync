@@ -1,0 +1,47 @@
+// @Namespace("app.account")
+#include "lyn.h"
+
+// Signing up, in and out. The accounts are in the table users, which a file in database/migrations makes. "auth" in lyn.json
+// names it, so every request looks its account up again.
+
+// @Public
+// @RateLimit(10, 300)
+void register_user(const char *name, const char *email, const char *password) {
+    LynVal *given = lyn_obj(), *rules = lyn_obj();
+    lyn_obj_set_str(given, "name", name);
+    lyn_obj_set_str(given, "email", email);
+    lyn_obj_set_str(given, "password", password);
+    lyn_obj_set_str(rules, "name", "required|max:80");
+    lyn_obj_set_str(rules, "email", "required|email|max:200");
+    lyn_obj_set_str(rules, "password", "required|min:8|max:200");
+    LynVal *checked = lyn_validate(given, rules);
+    if (!lyn_obj_get_bool(checked, "valid", false)) { lyn_throw_invalid(checked); return; }
+
+    const char *hash = auth_hash(password); // before the look: it takes as long when the account is there already
+    LynVal *by_email = lyn_arr1(lyn_str(email));
+    if (db_query_one("SELECT id FROM users WHERE email = ?", by_email)) {
+        lyn_throw(422, "There is an account with this email already. Sign in instead");
+        return;
+    }
+    if (db_exec("INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)", lyn_arr3(lyn_str(name), lyn_str(email), lyn_str(hash))) != 1) {
+        lyn_throw(500, "The account wasn't made. Have the migrations run?");
+        return;
+    }
+    auth_login(db_query_one("SELECT id, name, email, role FROM users WHERE email = ?", by_email));
+}
+
+// @Public
+// @RateLimit(10, 300)
+void sign_in(const char *email, const char *password) {
+    LynVal *by_email = lyn_arr1(lyn_str(email));
+    LynVal *row = db_query_one("SELECT password_hash FROM users WHERE email = ?", by_email);
+    // Without an account it takes as long, so that the time doesn't tell which accounts exist
+    if (!auth_verify(password, lyn_obj_get_str(row, "password_hash", NULL))) {
+        lyn_throw(422, "Wrong email or password");
+        return;
+    }
+    auth_login(db_query_one("SELECT id, name, email, role FROM users WHERE email = ?", by_email));
+}
+
+// @Public
+void sign_out(void) { auth_logout(); }

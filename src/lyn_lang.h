@@ -13,5 +13,6 @@
 /* What the compiler writes in the cache folder (lyn_clear.c says how to read it). A new name there belongs in this list:
  * `clear` deletes nothing else in a folder that the app shares with others. */
 #define LYN_CACHE_NAMES "bin/app_#.*", "bin/new_%_#.*", "gen/mod_%.c\n/* Made by lync", "gen/lyn_manifest.c\n/* Made by lync", "sdk/lyn.h", "sdk/lyn_*.h"
+#define LYN_FILES_UPPER false              /* do the files of pages begin with a capital? */
 
 #endif

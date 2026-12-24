@@ -97,7 +97,7 @@ try {
   check(JSON.stringify(await s.ask('textDocument/hover', { textDocument: { uri: 'file://' + short }, position: { line: 0, character: 0 } })).includes('`.lc`'), 'the hover names both');
   await s.change(index, CLEAN);
   // The examples
-  for (const page of ['examples/coop/ui/pages/appliances.lync', 'examples/kanban/ui/pages/index.lync', 'runtime/new/ui/pages/index.lync']) {
+  for (const page of ['examples/coop/ui/pages/appliances.lync', 'examples/kanban/ui/pages/index.lync', 'runtime/new/default/ui/pages/index.lync']) {
     const file = path.join(ROOT, page);
     same(lines(await s.open(file, fs.readFileSync(file, 'utf8'))), [], `${page}: nothing`);
   }

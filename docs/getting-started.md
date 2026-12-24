@@ -1,21 +1,41 @@
 # Getting started
 
-You need a C11 compiler, `make` and SQLite 3:
+## What the machine needs
+
+git, a C11 compiler, `make` and SQLite 3 with its header:
 
 ```bash
-xcode-select --install                                     # macOS: it has all three
-sudo apt-get install build-essential libsqlite3-dev        # Ubuntu, Debian
+sudo apt install git build-essential libsqlite3-dev        # Ubuntu, Debian
+xcode-select --install                                     # macOS: it has all of them
 ```
+
+A server that runs an app needs the compiler and SQLite, too.
+
+## The first app
 
 ```bash
-git clone https://github.com/lynjsx/lyn-c && cd lyn-c
-make
-./bin/lync new my-app
-./bin/lync serve my-app
+git clone https://github.com/lynjsx/lyn-c
+make -C lyn-c
+export PATH="$PWD/lyn-c/bin:$PATH"
+lync new my-app
+cd my-app
+lync migrate
+lync serve
 ```
 
-Open http://127.0.0.1:8080. The guides write `lync` for `./bin/lync`: copy `bin/lync` into a folder of your `PATH`. It is one
-file and needs nothing else from this folder.
+Open http://127.0.0.1:8080, and sign up at http://127.0.0.1:8080/register. [Studio](studio.md), the developer's tools, is at
+http://127.0.0.1:8080/_lyn/studio.
+
+The line with `export` counts in this terminal only: put it into `~/.profile` (`~/.zprofile` on macOS) with the whole path, or
+copy or link `lyn-c/bin/lync` into a folder of your `PATH`. It is one file and needs nothing else from its folder. Make apps
+beside `lyn-c`, not in it: git would take them for a part of Lyn.
+
+| | |
+|---|---|
+| `lync new my-app` | a page, sign-up, sign-in and a dashboard |
+| `lync new my-app --saas` | the same with projects and settings, each account its own |
+| `lync new my-app --minimal` | one page |
+| `lync new my-app --api` | endpoints, no pages |
 
 `serve` compiles the app and compiles it again when a file changes; a mistake is shown in the browser.
 
@@ -28,15 +48,19 @@ file and needs nothing else from this folder.
 | `public/` | files served as they are |
 | `database/` | the database, and `migrations/` |
 | `ui/pages/index.lync` | `/` |
-| `ui/pages/about.lync` | `/about` |
+| `ui/pages/login.lync`, `register.lync`, `dashboard.lync` | `/login`, `/register`, `/dashboard`: [signing in](auth.md) |
+| `ui/account.lync` | the server functions that they call |
 | `ui/pages/layout.lync` | goes around every page, which stands at `{children}` |
 | `ui/pages/notfound.lync` | the 404 page |
-| `ui/**/*.lync` | components and server functions |
+| `ui/components/tickets.lync` | a component and the server function that it calls |
+| `ui/**/*.lync` | everything else that you add: `ui/pages/about.lync` is `/about` |
 | `app/boot.c`, `app/**/*.c`, `*.h` | ordinary C, compiled with the app; `lyn_app_bootstrap` runs at the start |
 
 Every Lyn port has this layout: see [Project structure](project-structure.md).
 
 ## A page with data
+
+`ui/pages/product.lync`, a new file:
 
 ```c
 // @Route("/products/{sku}")
@@ -53,6 +77,9 @@ void make_tables(void) {
 }
 ```
 
+`/products/none` is a 404 until the table has rows. `lync make:crud Product` makes a page that shows, adds and deletes
+them, for who is signed in.
+
 Values go into SQL through `?` and a list, never by `lyn_fmt`.
 
 ## C in a .lync file
@@ -66,4 +93,4 @@ Values go into SQL through `?` and a list, never by `lyn_fmt`.
 
 - [Pages and addresses](pages.md), [Components](components.md), [Server functions](server-functions.md)
 - [Database](database.md), [Signing in](auth.md), [Every command](cli.md)
-- Four whole apps are in `examples/`: `./bin/lync serve examples/kanban`
+- Four whole apps are in the clone: `lync serve lyn-c/examples/kanban`

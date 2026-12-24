@@ -21,7 +21,7 @@ endif
 C_SRCS    := $(filter-out src/main.c,$(wildcard src/*.c))
 C_OBJS    := $(patsubst src/%.c,$(O)/obj/%.o,$(C_SRCS)) $(O)/obj/lyn_runtime_files.o
 C_HDRS    := $(wildcard src/*.h include/*.h)
-RUNTIME   := $(sort $(shell find runtime/dist runtime/kit runtime/new runtime/ui runtime/port -type f ! -name .DS_Store)) include/lyn.h $(wildcard src/*.h)
+RUNTIME   := $(sort $(shell find runtime/dist runtime/kit runtime/new runtime/make runtime/ui runtime/port -type f ! -name .DS_Store)) include/lyn.h $(wildcard src/*.h)
 
 UNAME_S   := $(shell uname -s)
 COMMA     := ,
@@ -32,7 +32,9 @@ EXPORT    := $(if $(filter Darwin,$(UNAME_S)),,-rdynamic)
 
 all: $(BIN)/lync
 
+# The first build: what the machine needs is there, or one sentence says what isn't
 $(O)/obj:
+	@echo '#include <sqlite3.h>' | $(CC) $(CFLAGS) -E -xc - >/dev/null 2>&1 || { echo "Lyn C needs a C compiler and SQLite's header sqlite3.h. Ubuntu, Debian: sudo apt install build-essential libsqlite3-dev; macOS: xcode-select --install"; exit 1; }
 	@mkdir -p $(O)/obj $(BIN)
 
 $(O)/obj/%.o: src/%.c $(C_HDRS) | $(O)/obj

@@ -98,6 +98,9 @@ usual methods of text and lists. In handlers also everything the browser has, na
 
 ## Commands
 
-lync new|serve|check|list|compile|migrate|queue:work|queue:stats|schedule:list|ui:list|ui:add|clear|lsp
+lync new <dir> [--minimal|--api|--saas]|serve|check|build|list|compile|clear|lsp|version|help
+lync migrate|migrate:rollback|migrate:status|make:page|make:component|make:migration
+lync make:crud Product name:string price:float [--public]   (signed-in accounts may open it unless --public)
+lync queue:work|queue:stats|queue:failed|schedule:list|schedule:run|ui:list|ui:add <Name>|ui:add --all
 
 More: docs/README.md

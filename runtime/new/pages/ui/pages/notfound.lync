@@ -1,0 +1,13 @@
+// @Namespace("app.pages")
+#include "lyn.h"
+
+// The page for an address that isn't there
+LynNode NotFound(void) {
+    Page_title("Not found");
+    return (
+        <section>
+            <h1>There is no such page</h1>
+            <p><a href="/">To the first page</a></p>
+        </section>
+    );
+}
