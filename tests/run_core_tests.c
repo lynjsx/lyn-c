@@ -567,6 +567,13 @@ static void test_jobs_in_memory(void) {
 }
 
 static void test_values(void) {
+    /* A key for a list and an item for an object: the value keeps what it had */
+    LynVal *list = lyn_json_parse("[1]", NULL, 0), *obj = lyn_json_parse("{\"a\":1}", NULL, 0);
+    lyn_obj_set(list, "k", lyn_int(2));
+    lyn_arr_push(obj, lyn_int(2));
+    char *l = lyn_json_stringify(list), *o1 = lyn_json_stringify(obj);
+    CHECK(strcmp(l, "[1]") == 0 && strcmp(o1, "{\"a\":1}") == 0, "A value of another kind stays as it is");
+    free(l); free(o1); lyn_free(list); lyn_free(obj);
     static const char *const V[] = {"null", "true", "false", "0", "5", "0.5", "\"\"", "\"0\"", "\"false\"", "\"x\"", "[]", "[0]", "{}", "{\"a\": 1}"};
     static const char *const SAYS[] = {" 0 0 0", "true 1 1 1", "false 0 0 0", "0 0 0 0", "5 1 5 5", "0.5 1 0 0.5", " 0 0 0", "0 0 0 0", "false 0 0 0", "x 1 0 0", "[] 0 0 0", "[0] 1 0 0", "{} 0 0 0", "{\"a\":1} 1 0 0"};
     for (int i = 0; i < 14; i++) {

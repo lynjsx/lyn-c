@@ -503,8 +503,14 @@ bool lyn_as_bool(const LynVal *v, bool fallback) {
 
 /* ---------------- Array Ops ---------------- */
 
+/* A key for a list, an item for an object: the value stays as it is, and the log says that this one is lost */
+static void not_taken(const LynVal *to, const char *what, const char *needs) {
+    static const char *const KIND[] = {[LYN_NULL] = "null", [LYN_BOOL] = "a bool", [LYN_INT] = "a number", [LYN_DOUBLE] = "a number", [LYN_STR] = "a text", [LYN_ARR] = "a list", [LYN_OBJ] = "an object"};
+    if (to) fprintf(stderr, "[lyn] %s needs %s, and this is %s: nothing is set\n", what, needs, (size_t)to->type < sizeof(KIND) / sizeof(*KIND) && KIND[to->type] ? KIND[to->type] : "something else");
+}
+
 void lyn_arr_push(LynVal *arr, LynVal *item) {
-    if (!arr || arr->type != LYN_ARR) { lyn_free(item); return; }
+    if (!arr || arr->type != LYN_ARR) { not_taken(arr, "lyn_arr_push", "a list"); lyn_free(item); return; }
     if (arr->u.a.len >= arr->u.a.cap) {
         size_t ncap = arr->u.a.cap ? arr->u.a.cap * 2 : 8;
         arr->u.a.items = (LynVal **)realloc(arr->u.a.items, ncap * sizeof(LynVal *));
@@ -586,7 +592,7 @@ static size_t obj_find(const LynVal *obj, const char *key) {
 }
 
 void lyn_obj_set(LynVal *obj, const char *key, LynVal *val) {
-    if (!obj || obj->type != LYN_OBJ || !key) { lyn_free(val); return; }
+    if (!obj || obj->type != LYN_OBJ || !key) { if (key) not_taken(obj, "lyn_obj_set", "an object"); lyn_free(val); return; }
     if (obj->u.o.len >= 16 && !obj->u.o.index) index_make(obj); /* only here, never while reading: others may read it, too */
     size_t at = obj_find(obj, key);
     if (at != NOT_THERE) {
