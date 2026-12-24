@@ -1,0 +1,28 @@
+// @Namespace("app.pages")
+// @Use("app.account")
+#include "lyn.h"
+
+LynNode Register(void) {
+    if (auth_user()) { Page_redirect("/dashboard"); return lyn_empty(); }
+    LynVal *name = state("");
+    LynVal *email = state("");
+    LynVal *password = state("");
+    LynVal *error = state("");
+    Page_title("Sign up");
+    return (
+        <section>
+            <h1>Sign up</h1>
+            <form onSubmit={async (e) => {
+                e.preventDefault();
+                try { await register_user(name, email, password); navigate("/dashboard"); } catch (err) { error = err.message; }
+            }}>
+                <label>Name <input type="text" name="name" autocomplete="name" required value={name} onInput={(e) => { name = e.target.value; }} /></label>
+                <label>Email <input type="email" name="email" autocomplete="username" required value={email} onInput={(e) => { email = e.target.value; }} /></label>
+                <label>Password, 8 characters or more <input type="password" name="password" autocomplete="new-password" minlength="8" required value={password} onInput={(e) => { password = e.target.value; }} /></label>
+                <button type="submit">Sign up</button>
+            </form>
+            {error !== "" ? <p role="alert">{error}</p> : null}
+            <p>You have an account? <a href="/login">Sign in</a></p>
+        </section>
+    );
+}

@@ -1,0 +1,19 @@
+// @Namespace("app.pages")
+// @Use("app.account")
+#include "lyn.h"
+
+// Only for who is signed in: everybody else is sent to /login
+// @Auth
+LynNode Dashboard(void) {
+    LynVal *user = auth_user();
+    LynVal *mine = db_query_one("SELECT COUNT(*) AS n FROM projects WHERE user_id = ?", lyn_arr1(lyn_obj_get(user, "id")));
+    Page_title("Dashboard");
+    return (
+        <section>
+            <h1>Hello, {user.name}</h1>
+            <p>You have {mine.n} projects.</p>
+            <p><a href="/projects">Your projects</a> · <a href="/settings">Your settings</a></p>
+            <button type="button" onClick={async () => { await sign_out(); navigate("/login"); }}>Sign out</button>
+        </section>
+    );
+}

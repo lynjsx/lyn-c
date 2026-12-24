@@ -1,0 +1,17 @@
+// @Namespace("app.pages")
+// @Use("app.account")
+#include "lyn.h"
+
+// Only for who is signed in: everybody else is sent to /login
+// @Auth
+LynNode Dashboard(void) {
+    LynVal *user = auth_user();
+    Page_title("Dashboard");
+    return (
+        <section>
+            <h1>Hello, {user.name}</h1>
+            <p>You are signed in as {user.email}. This page is ui/pages/dashboard.lync.</p>
+            <button type="button" onClick={async () => { await sign_out(); navigate("/login"); }}>Sign out</button>
+        </section>
+    );
+}
