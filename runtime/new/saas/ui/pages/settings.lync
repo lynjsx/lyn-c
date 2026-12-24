@@ -1,0 +1,57 @@
+// @Namespace("app.pages")
+#include "lyn.h"
+
+// @Auth
+LynNode Settings(void) {
+    LynVal *user = auth_user();
+    LynVal *name = state(lyn_obj_get(user, "name"));
+    LynVal *old = state("");
+    LynVal *password = state("");
+    LynVal *said = state("");
+    LynVal *error = state("");
+    Page_title("Settings");
+    return (
+        <section>
+            <h1>Your settings</h1>
+            <p>{user.email}</p>
+            <form onSubmit={async (e) => {
+                e.preventDefault();
+                try { said = await rename_me(name); error = ""; } catch (err) { said = ""; error = err.message; }
+            }}>
+                <label>Name <input type="text" name="name" required value={name} onInput={(e) => { name = e.target.value; }} /></label>
+                <button type="submit">Save</button>
+            </form>
+            <form onSubmit={async (e) => {
+                e.preventDefault();
+                try { await change_password(old, password); navigate("/login"); } catch (err) { said = ""; error = err.message; }
+            }}>
+                <label>Password now <input type="password" name="old" autocomplete="current-password" required value={old} onInput={(e) => { old = e.target.value; }} /></label>
+                <label>New password, 8 characters or more <input type="password" name="password" autocomplete="new-password" minlength="8" required value={password} onInput={(e) => { password = e.target.value; }} /></label>
+                <button type="submit">Change password</button>
+            </form>
+            {said !== "" ? <p>{said}</p> : null}
+            {error !== "" ? <p role="alert">{error}</p> : null}
+            <p><a href="/dashboard">Dashboard</a></p>
+        </section>
+    );
+}
+
+// @Auth
+// @RateLimit(20, 60)
+const char *rename_me(const char *name) {
+    if (!*name || strlen(name) > 80) { lyn_throw(422, "A name of up to 80 characters, please"); return NULL; }
+    db_exec("UPDATE users SET name = ? WHERE id = ?", lyn_arr2(lyn_str(name), lyn_obj_get(auth_user(), "id")));
+    return "Saved.";
+}
+
+// It signs the account out everywhere, here too
+// @Auth
+// @RateLimit(5, 300)
+void change_password(const char *old, const char *password) {
+    LynVal *id = lyn_obj_get(auth_user(), "id");
+    LynVal *row = db_query_one("SELECT password_hash FROM users WHERE id = ?", lyn_arr1(id));
+    if (!auth_verify(old, lyn_obj_get_str(row, "password_hash", NULL))) { lyn_throw(422, "The password now is another one"); return; }
+    if (strlen(password) < 8 || strlen(password) > 200) { lyn_throw(422, "The new password needs 8 characters or more"); return; }
+    db_exec("UPDATE users SET password_hash = ? WHERE id = ?", lyn_arr2(lyn_str(auth_hash(password)), id));
+    auth_end_sessions(lyn_fmt("%lld", (long long)lyn_as_int(id, 0)));
+}

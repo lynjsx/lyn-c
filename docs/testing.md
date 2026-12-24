@@ -38,7 +38,7 @@ try {
 } finally { server.kill(); }
 ```
 
-This one passes in a new app made with `lync new`.
+This one passes in a new app made with `lync new`. It goes with the page that `lync new` made: change it when you change that.
 
 - Give the tests a database of their own: a copy of the app with `"database": ":memory:"` in `lyn.json`.
 - `MAIL_DRIVER=fake` sends no mail, and none is kept for Studio.
@@ -61,6 +61,6 @@ make SAN=1
 
 ```yaml
 - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev build-essential
-- run: git clone --depth 1 -b v0.4.0 https://github.com/lynjsx/lyn-c /tmp/lyn && make -C /tmp/lyn
+- run: git clone --depth 1 -b v0.5.0 https://github.com/lynjsx/lyn-c /tmp/lyn && make -C /tmp/lyn
 - run: /tmp/lyn/bin/lync check .
 ```

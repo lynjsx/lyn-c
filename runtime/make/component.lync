@@ -1,0 +1,6 @@
+// @Namespace("app.components")
+#include "lyn.h"
+
+LynNode __NAME__(LynVal *props, const char *children) {
+    return <div>{children}</div>;
+}

@@ -1,0 +1,11 @@
+// @Namespace("app.pages")
+#include "lyn.h"
+
+LynNode __NAME__(void) {
+    Page_title("__TITLE__");
+    return (
+        <section>
+            <h1>__TITLE__</h1>
+        </section>
+    );
+}

@@ -115,7 +115,11 @@ ALTER TABLE teas DROP COLUMN origin;
 
 ```bash
 lync migrate            # runs what hasn't run yet
-lync migrate --back     # undoes what the last one did
+lync migrate:rollback   # undoes what the last one did
+lync migrate:status     # which have run
 ```
 
-When one file fails, nothing of that run is kept. `serve` runs no migrations: do that before you start it.
+`lync make:migration add_origin` makes a new file. Its name begins with the time in UTC and is always later than those that are
+there, so they run in the order in which they were made.
+
+When one file fails, nothing of that run is kept. `serve` runs no migrations: do that before you start it. It says when some wait.

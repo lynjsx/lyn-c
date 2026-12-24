@@ -1,0 +1,22 @@
+// @Namespace("app.api")
+#include "lyn.h"
+
+// GET /api/ping. An app without pages: every .lync file below ui/ may have endpoints.
+// @Endpoint("GET", "/api/ping")
+LynVal *api_ping(void) {
+    LynVal *out = lyn_obj();
+    lyn_obj_set_bool(out, "ok", true);
+    lyn_obj_set_str(out, "time", lyn_fmt("%lld", (long long)time(NULL)));
+    return out;
+}
+
+// POST /api/greet with {"name": "Ann"}
+// @Endpoint("POST", "/api/greet")
+// @RateLimit(60, 60)
+LynVal *api_greet(void) {
+    const char *name = lyn_obj_get_str(req_body(), "name", "");
+    if (!*name) { lyn_throw(422, "Send a name"); return NULL; }
+    LynVal *out = lyn_obj();
+    lyn_obj_set_str(out, "message", lyn_fmt("Hello, %s", name));
+    return out;
+}
