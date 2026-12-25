@@ -1,5 +1,11 @@
 # Changes for existing apps
 
+## 0.5.1
+
+**Text behind a condition of the server follows the state.** In `{admin ? n : "-"}`, with `n` held in state, the page kept the first `n`
+when it changed. The same with `admin && n`, `admin || n` and conditions within conditions. Markup, as in `{admin ? <b>{n}</b> : "-"}`,
+was right before. An app needs no change; build it again with the new `lync`.
+
 ## 0.5.0
 
 - **`lync clear` never deletes the app.** With a `cache` in `lyn.json` that is the app's own folder, or has something of the app in

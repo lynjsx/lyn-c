@@ -2142,7 +2142,7 @@ static void draw(Cx *cx, Nd *n, bool places) {
         text_out(cx, text ? "<!--/pe:t-->" : fm(cx, "<!--/pe:b:%d-->", id));
         return;
     }
-    if (n->fl & (F_MARK | F_HTML | F_COMP)) {
+    if (live || n->fl & (F_MARK | F_HTML | F_COMP)) { /* live: {admin ? n : "-"}, which side is for the server to say, and n follows the state */
         if (n->k == N_COND || n->k == N_AND || n->k == N_OR || n->k == N_NULLISH) {
             if (n->k == N_OR || n->k == N_NULLISH) { if (n->a->fl & F_MARK) { err(cx, n->s, "SYNTAX", "Markup is never nothing: write condition ? <a/> : <b/>"); return; } }
             OUT("{");
